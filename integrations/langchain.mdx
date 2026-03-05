@@ -3,31 +3,30 @@ title: LangChain
 description: Use Azen as a memory store for LangChain agents and chains
 ---
 
-The LangChain integration provides a drop-in memory store for LangChain applications. Use Azen's semantic search and graph-aware memory infrastructure with your existing LangChain agents and chains.
+<Note>
+**Integration Pattern**: This guide shows how to integrate Azen's REST API with LangChain. The `@azen-sh/langchain` package is planned but not yet published. Use the REST API directly as shown in the examples below.
+</Note>
+
+Integrate Azen with LangChain to add semantic search and graph-aware memory to your agents and chains. Use Azen's memory infrastructure with your existing LangChain applications.
 
 ## Overview
 
-The `@azen-sh/langchain` package provides:
+Integrating Azen with LangChain enables:
 
-- **BaseMemory implementation** compatible with LangChain chains
-- **VectorStore interface** for retrieval-augmented generation (RAG)
-- **Memory persistence** across conversation sessions
+- **Custom memory implementation** compatible with LangChain chains
 - **Semantic search** for context retrieval
+- **Memory persistence** across conversation sessions
+- **Graph relationships** for contextual discovery
 
 ---
 
-## Installation
+## Using the REST API
 
-Install the Azen LangChain integration:
+Use Azen's REST API directly in your LangChain applications:
 
-```bash
-bun install @azen-sh/langchain langchain
-```
-
-Or with npm:
-
-```bash
-npm install @azen-sh/langchain langchain
+```typescript
+import { BaseChatMemory } from "langchain/memory";
+// Use fetch to call Azen's REST API
 ```
 
 ---

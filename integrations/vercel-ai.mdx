@@ -3,31 +3,29 @@ title: Vercel AI SDK
 description: Integrate Azen memory into your Vercel AI SDK chatbots and agents
 ---
 
-The Vercel AI SDK integration makes it seamless to add persistent memory to your AI applications. Store conversation context, user preferences, and facts across sessions with minimal code.
+<Note>
+**Integration Pattern**: This guide shows how to integrate Azen's REST API with the Vercel AI SDK. The `@azen-sh/vercel-ai` package is planned but not yet published. Use the REST API directly as shown in the examples below.
+</Note>
+
+Integrate Azen with the Vercel AI SDK to add persistent memory to your AI applications. Store conversation context, user preferences, and facts across sessions.
 
 ## Overview
 
-The `@azen-sh/vercel-ai` package provides:
+Integrating Azen with Vercel AI SDK enables:
 
-- **Automatic memory retrieval** before generating responses
+- **Memory retrieval** before generating responses via REST API
 - **Context injection** into your prompts
 - **Memory persistence** after conversations
 - **Semantic search** for relevant past interactions
 
 ---
 
-## Installation
+## Using the REST API
 
-Install the Azen Vercel AI integration package:
+Use Azen's REST API directly in your Vercel AI SDK applications:
 
-```bash
-bun install @azen-sh/vercel-ai
-```
-
-Or with npm:
-
-```bash
-npm install @azen-sh/vercel-ai
+```typescript
+// No package installation needed - use fetch to call the REST API
 ```
 
 ---
