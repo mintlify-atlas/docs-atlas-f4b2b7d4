@@ -1,0 +1,386 @@
+---
+title: Memories API
+description: Create, retrieve, update, and delete memory records
+---
+
+The Memories API provides endpoints for managing memory records in Azen. Each memory is stored across three layers: PostgreSQL (canonical data), a vector store (embeddings for semantic search), and Neo4j (graph relationships).
+
+## Add a Memory
+
+<RequestExample>
+```bash cURL
+curl -X POST http://localhost:3000/memories \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "content": "The user prefers concise responses and dislikes bullet points.",
+    "metadata": { "source": "conversation", "turn": 42 }
+  }'
+```
+
+```typescript TypeScript
+const response = await fetch('http://localhost:3000/memories', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    appId: 'my-chatbot',
+    content: 'The user prefers concise responses and dislikes bullet points.',
+    metadata: { source: 'conversation', turn: 42 }
+  })
+});
+const memory = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.post(
+  'http://localhost:3000/memories',
+  json={
+    'userId': 'user_123',
+    'appId': 'my-chatbot',
+    'content': 'The user prefers concise responses and dislikes bullet points.',
+    'metadata': { 'source': 'conversation', 'turn': 42 }
+  }
+)
+memory = response.json()
+```
+</RequestExample>
+
+<ParamField body="userId" type="string" required>
+  Unique identifier for the user. Used to scope memories per-user.
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application identifier for multi-tenant namespacing. Defaults to `"default"`.
+</ParamField>
+
+<ParamField body="content" type="string" required>
+  The memory content to store. This will be embedded for semantic search.
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Optional key-value metadata to attach to the memory.
+  
+  <Expandable title="metadata properties">
+    Can contain any key-value pairs for storing additional context (e.g., `source`, `turn`, `tags`, etc.).
+  </Expandable>
+</ParamField>
+
+<ParamField body="expiresAt" type="date">
+  Optional expiration date for automatic memory cleanup.
+</ParamField>
+
+<ResponseExample>
+```json 201 Created
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "The user prefers concise responses and dislikes bullet points.",
+  "metadata": { "source": "conversation", "turn": 42 },
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-02-28T10:00:00.000Z"
+}
+```
+</ResponseExample>
+
+<ResponseField name="id" type="string">
+  UUID of the created memory.
+</ResponseField>
+
+<ResponseField name="userId" type="string">
+  User identifier.
+</ResponseField>
+
+<ResponseField name="appId" type="string">
+  Application identifier.
+</ResponseField>
+
+<ResponseField name="content" type="string">
+  The stored memory content.
+</ResponseField>
+
+<ResponseField name="metadata" type="object">
+  Attached metadata (if provided).
+</ResponseField>
+
+<ResponseField name="createdAt" type="date">
+  Timestamp when the memory was created.
+</ResponseField>
+
+<ResponseField name="updatedAt" type="date">
+  Timestamp when the memory was last updated.
+</ResponseField>
+
+<ResponseField name="expiresAt" type="date">
+  Expiration timestamp (if set).
+</ResponseField>
+
+---
+
+## List Memories
+
+Retrieve all memories for a specific user and application.
+
+<RequestExample>
+```bash cURL
+curl "http://localhost:3000/memories?userId=user_123&appId=my-chatbot"
+```
+
+```typescript TypeScript
+const response = await fetch(
+  'http://localhost:3000/memories?userId=user_123&appId=my-chatbot'
+);
+const memories = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.get(
+  'http://localhost:3000/memories',
+  params={'userId': 'user_123', 'appId': 'my-chatbot'}
+)
+memories = response.json()
+```
+</RequestExample>
+
+<ParamField query="userId" type="string" required>
+  User identifier to filter memories.
+</ParamField>
+
+<ParamField query="appId" type="string" default="default">
+  Application identifier. Defaults to `"default"`.
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+[
+  {
+    "id": "mem_01jk...",
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "content": "The user prefers concise responses and dislikes bullet points.",
+    "metadata": { "source": "conversation", "turn": 42 },
+    "createdAt": "2026-02-28T10:00:00.000Z",
+    "updatedAt": "2026-02-28T10:00:00.000Z"
+  }
+]
+```
+
+```json 400 Bad Request
+{
+  "error": "userId required"
+}
+```
+</ResponseExample>
+
+---
+
+## Get a Memory
+
+Retrieve a single memory by its ID.
+
+<RequestExample>
+```bash cURL
+curl http://localhost:3000/memories/mem_01jk...
+```
+
+```typescript TypeScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...');
+const memory = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.get('http://localhost:3000/memories/mem_01jk...')
+memory = response.json()
+```
+</RequestExample>
+
+<ParamField path="id" type="string" required>
+  UUID of the memory to retrieve.
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "The user prefers concise responses and dislikes bullet points.",
+  "metadata": { "source": "conversation", "turn": 42 },
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-02-28T10:00:00.000Z"
+}
+```
+
+```json 404 Not Found
+{
+  "error": "Not found"
+}
+```
+</ResponseExample>
+
+---
+
+## Update a Memory
+
+Update the content or metadata of an existing memory. If content is updated, the vector embedding is automatically regenerated.
+
+<RequestExample>
+```bash cURL
+curl -X PATCH http://localhost:3000/memories/mem_01jk... \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "Updated content."
+  }'
+```
+
+```typescript TypeScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...', {
+  method: 'PATCH',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    content: 'Updated content.'
+  })
+});
+const updated = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.patch(
+  'http://localhost:3000/memories/mem_01jk...',
+  json={'content': 'Updated content.'}
+)
+updated = response.json()
+```
+</RequestExample>
+
+<ParamField path="id" type="string" required>
+  UUID of the memory to update.
+</ParamField>
+
+<ParamField body="content" type="string">
+  New content for the memory. If provided, the vector embedding will be regenerated.
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Updated metadata. This will merge with or replace existing metadata.
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "Updated content.",
+  "metadata": { "source": "conversation", "turn": 42 },
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-03-05T14:30:00.000Z"
+}
+```
+
+```json 404 Not Found
+{
+  "error": "Not found"
+}
+```
+</ResponseExample>
+
+---
+
+## Delete a Memory
+
+Delete a single memory by ID. This removes the memory from PostgreSQL, the vector store, and the graph store.
+
+<RequestExample>
+```bash cURL
+curl -X DELETE http://localhost:3000/memories/mem_01jk...
+```
+
+```typescript TypeScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...', {
+  method: 'DELETE'
+});
+const result = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.delete('http://localhost:3000/memories/mem_01jk...')
+result = response.json()
+```
+</RequestExample>
+
+<ParamField path="id" type="string" required>
+  UUID of the memory to delete.
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+{
+  "success": true
+}
+```
+</ResponseExample>
+
+---
+
+## Delete All Memories for a User
+
+Delete all memories associated with a specific user and application.
+
+<RequestExample>
+```bash cURL
+curl -X DELETE "http://localhost:3000/memories?userId=user_123&appId=my-chatbot"
+```
+
+```typescript TypeScript
+const response = await fetch(
+  'http://localhost:3000/memories?userId=user_123&appId=my-chatbot',
+  { method: 'DELETE' }
+);
+const result = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.delete(
+  'http://localhost:3000/memories',
+  params={'userId': 'user_123', 'appId': 'my-chatbot'}
+)
+result = response.json()
+```
+</RequestExample>
+
+<ParamField query="userId" type="string" required>
+  User identifier whose memories should be deleted.
+</ParamField>
+
+<ParamField query="appId" type="string" default="default">
+  Application identifier. Defaults to `"default"`.
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+{
+  "success": true
+}
+```
+
+```json 400 Bad Request
+{
+  "error": "userId required"
+}
+```
+</ResponseExample>

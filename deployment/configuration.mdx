@@ -1,0 +1,335 @@
+---
+title: Configuration
+description: Complete guide to configuring Azen environment variables
+---
+
+Azen is configured entirely through environment variables. This guide documents all available configuration options.
+
+## Configuration File
+
+Create a `.env` file in the root of your Azen project:
+
+```bash
+cp .env.example .env
+```
+
+<Note>
+Bun automatically loads `.env` files, so you don't need to use `dotenv` or similar packages.
+</Note>
+
+## Database Configuration
+
+### PostgreSQL
+
+Azen uses PostgreSQL as the primary database with pgvector extension for vector operations.
+
+```env
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+```
+
+**Format:** `postgresql://[user]:[password]@[host]:[port]/[database]`
+
+<Warning>
+The database must have the pgvector extension installed. The `pgvector/pgvector:pg16` Docker image includes this by default.
+</Warning>
+
+### Redis
+
+Redis is used for caching and rate limiting (optional in current version).
+
+```env
+REDIS_URL=redis://localhost:6379
+```
+
+## Graph Database Configuration
+
+### Neo4j
+
+Azen uses Neo4j for storing and traversing memory relationships.
+
+```env
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `NEO4J_URI` | Bolt protocol connection URI | `bolt://localhost:7687` |
+| `NEO4J_USER` | Neo4j username | `neo4j` |
+| `NEO4J_PASSWORD` | Neo4j password | Required |
+
+<Note>
+The Neo4j browser interface is available at `http://localhost:7474` when running locally.
+</Note>
+
+## Embedding Provider Configuration
+
+Azen supports multiple embedding providers for generating vector representations of memories.
+
+### Provider Selection
+
+```env
+EMBEDDING_PROVIDER=ollama
+```
+
+**Options:**
+- `ollama` - Local embeddings using Ollama (default)
+- `openai` - OpenAI embeddings API
+- `custom` - Custom OpenAI-compatible endpoint
+
+### Ollama Configuration
+
+For fully local, private embeddings:
+
+```env
+EMBEDDING_PROVIDER=ollama
+EMBEDDING_BASE_URL=http://localhost:11434
+EMBEDDING_MODEL=nomic-embed-text
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `EMBEDDING_BASE_URL` | Ollama server URL | `http://localhost:11434` |
+| `EMBEDDING_MODEL` | Embedding model name | `nomic-embed-text` |
+
+**Implementation:** `core/embed/ollama.ts:4-5`
+
+<Note>
+You'll need to have Ollama installed and running with your chosen model pulled. See [Embedding Providers](/deployment/embedding-providers) for setup instructions.
+</Note>
+
+### OpenAI Configuration
+
+For OpenAI-hosted embeddings:
+
+```env
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+EMBEDDING_MODEL=text-embedding-3-small
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `OPENAI_API_KEY` | OpenAI API key | Required for `openai` provider |
+| `EMBEDDING_MODEL` | OpenAI embedding model | `text-embedding-3-small` |
+
+**Implementation:** `core/embed/openai.ts:6-11`
+
+**Supported models:**
+- `text-embedding-3-small` (1536 dimensions, fastest)
+- `text-embedding-3-large` (3072 dimensions, highest quality)
+- `text-embedding-ada-002` (1536 dimensions, legacy)
+
+### Custom Provider Configuration
+
+For OpenAI-compatible endpoints (e.g., Azure OpenAI, local models):
+
+```env
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-custom-endpoint.com/v1
+OPENAI_API_KEY=your-api-key
+EMBEDDING_MODEL=your-model-name
+```
+
+| Variable | Description | Required |
+|----------|-------------|----------|
+| `EMBEDDING_BASE_URL` | Custom API base URL | Yes |
+| `OPENAI_API_KEY` | API key for authentication | Yes |
+| `EMBEDDING_MODEL` | Model identifier | Yes |
+
+**Implementation:** `core/embed/openai.ts:11`
+
+## Vector Store Configuration
+
+Azen supports two vector store backends for similarity search.
+
+### Store Selection
+
+```env
+VECTOR_STORE=pgvector
+```
+
+**Options:**
+- `pgvector` - PostgreSQL with pgvector extension (default, zero extra infrastructure)
+- `qdrant` - Standalone Qdrant vector database (better for large-scale workloads)
+
+**Implementation:** `core/vectors/index.ts:6`
+
+### pgvector Configuration
+
+No additional configuration needed. Uses the existing `DATABASE_URL` connection.
+
+```env
+VECTOR_STORE=pgvector
+```
+
+**Implementation:** `core/vectors/providers/pgvector.ts`
+
+<Note>
+pgvector stores embeddings directly in the PostgreSQL `memories` table, eliminating the need for a separate vector database.
+</Note>
+
+### Qdrant Configuration
+
+For dedicated vector database:
+
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `QDRANT_URL` | Qdrant server URL | `http://localhost:6333` |
+
+**Implementation:** `core/vectors/providers/qdrant.ts:11`
+
+**Collection:** Azen creates a collection named `azen_memories` automatically.
+
+## Server Configuration
+
+### Port Configuration
+
+```env
+PORT=3000
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `PORT` | HTTP server port | `3000` |
+
+**Implementation:** `server/src/index.ts:27`
+
+## Complete Configuration Example
+
+<CodeGroup>
+
+```env Development (Ollama + pgvector)
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+REDIS_URL=redis://localhost:6379
+
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+
+# Embeddings - Local with Ollama
+EMBEDDING_PROVIDER=ollama
+EMBEDDING_BASE_URL=http://localhost:11434
+EMBEDDING_MODEL=nomic-embed-text
+
+# Vector Store - Zero extra infrastructure
+VECTOR_STORE=pgvector
+
+# Server
+PORT=3000
+```
+
+```env Production (OpenAI + Qdrant)
+# Database
+DATABASE_URL=postgresql://user:pass@prod-db.example.com:5432/azen
+REDIS_URL=redis://prod-redis.example.com:6379
+
+# Neo4j
+NEO4J_URI=bolt://prod-neo4j.example.com:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=secure-production-password
+
+# Embeddings - OpenAI
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-proj-...
+EMBEDDING_MODEL=text-embedding-3-small
+
+# Vector Store - Scalable
+VECTOR_STORE=qdrant
+QDRANT_URL=https://prod-qdrant.example.com:6333
+
+# Server
+PORT=8080
+```
+
+```env Custom Provider (Azure OpenAI)
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+REDIS_URL=redis://localhost:6379
+
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+
+# Embeddings - Azure OpenAI
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-resource.openai.azure.com/openai/deployments
+OPENAI_API_KEY=your-azure-api-key
+EMBEDDING_MODEL=your-deployment-name
+
+# Vector Store
+VECTOR_STORE=pgvector
+
+# Server
+PORT=3000
+```
+
+</CodeGroup>
+
+## Environment Variable Validation
+
+Azen validates required environment variables at startup:
+
+- **OPENAI_API_KEY** is required when `EMBEDDING_PROVIDER=openai` (`core/embed/index.ts:11`)
+- **VECTOR_STORE** must be either `pgvector` or `qdrant` (`core/vectors/index.ts:11`)
+- **EMBEDDING_PROVIDER** must be `ollama`, `openai`, or `custom` (`core/embed/index.ts:16`)
+
+<Warning>
+If required environment variables are missing, Azen will throw an error at startup with a descriptive message.
+</Warning>
+
+## Security Best Practices
+
+<Steps>
+
+### Never commit `.env` files
+
+Add `.env` to your `.gitignore`:
+
+```bash
+echo ".env" >> .gitignore
+```
+
+### Use strong passwords
+
+Generate secure passwords for production databases:
+
+```bash
+openssl rand -base64 32
+```
+
+### Restrict database access
+
+In production, ensure databases are not publicly accessible. Use private networks or VPNs.
+
+### Rotate API keys regularly
+
+Regularly rotate OpenAI API keys and database credentials, especially after team member changes.
+
+</Steps>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Embedding Providers" icon="brain" href="/deployment/embedding-providers">
+    Deep dive into configuring Ollama, OpenAI, and custom providers
+  </Card>
+  <Card title="Vector Stores" icon="database" href="/deployment/vector-stores">
+    Choose the right vector store for your use case
+  </Card>
+  <Card title="Production" icon="rocket" href="/deployment/production">
+    Production deployment best practices and hardening
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/deployment/monitoring">
+    Set up health checks and observability
+  </Card>
+</CardGroup>

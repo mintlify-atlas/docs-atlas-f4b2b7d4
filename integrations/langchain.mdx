@@ -1,0 +1,470 @@
+---
+title: LangChain
+description: Use Azen as a memory store for LangChain agents and chains
+---
+
+The LangChain integration provides a drop-in memory store for LangChain applications. Use Azen's semantic search and graph-aware memory infrastructure with your existing LangChain agents and chains.
+
+## Overview
+
+The `@azen-sh/langchain` package provides:
+
+- **BaseMemory implementation** compatible with LangChain chains
+- **VectorStore interface** for retrieval-augmented generation (RAG)
+- **Memory persistence** across conversation sessions
+- **Semantic search** for context retrieval
+
+---
+
+## Installation
+
+Install the Azen LangChain integration:
+
+```bash
+bun install @azen-sh/langchain langchain
+```
+
+Or with npm:
+
+```bash
+npm install @azen-sh/langchain langchain
+```
+
+---
+
+## Quick Start
+
+### Basic Memory Store
+
+Replace LangChain's BufferMemory with Azen for persistent, searchable memory:
+
+```typescript
+import { AzenMemoryStore } from '@azen-sh/langchain';
+import { ChatOpenAI } from 'langchain/chat_models/openai';
+import { ConversationChain } from 'langchain/chains';
+
+const memory = new AzenMemoryStore({
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_123',
+  appId: 'my-agent',
+});
+
+const model = new ChatOpenAI({
+  modelName: 'gpt-4-turbo',
+  temperature: 0.7,
+});
+
+const chain = new ConversationChain({
+  llm: model,
+  memory,
+});
+
+// Conversation with persistent memory
+const response1 = await chain.call({
+  input: 'My name is Alice and I love TypeScript.',
+});
+
+const response2 = await chain.call({
+  input: 'What programming language do I like?',
+});
+// Response: "You mentioned that you love TypeScript."
+```
+
+---
+
+## API Reference
+
+### AzenMemoryStore
+
+A LangChain-compatible memory store backed by Azen.
+
+```typescript
+const memory = new AzenMemoryStore({
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_123',
+  appId: 'my-app',
+  topK: 5,
+});
+```
+
+**Constructor Options:**
+
+<ParamField path="baseUrl" type="string" required>
+  URL of your Azen API server
+</ParamField>
+
+<ParamField path="userId" type="string" required>
+  User identifier for memory namespacing
+</ParamField>
+
+<ParamField path="appId" type="string" default="default">
+  Application namespace
+</ParamField>
+
+<ParamField path="topK" type="number" default={10}>
+  Number of relevant memories to retrieve per query
+</ParamField>
+
+<ParamField path="returnMessages" type="boolean" default={true}>
+  Return chat history as LangChain messages
+</ParamField>
+
+---
+
+### AzenVectorStore
+
+Use Azen as a LangChain VectorStore for retrieval operations.
+
+```typescript
+import { AzenVectorStore } from '@azen-sh/langchain';
+import { OpenAIEmbeddings } from 'langchain/embeddings/openai';
+
+const vectorStore = await AzenVectorStore.fromExistingIndex(
+  new OpenAIEmbeddings(),
+  {
+    baseUrl: 'http://localhost:3000',
+    userId: 'user_123',
+    appId: 'knowledge-base',
+  }
+);
+
+// Semantic search
+const results = await vectorStore.similaritySearch(
+  'How do I configure embeddings?',
+  5
+);
+
+results.forEach(doc => {
+  console.log(doc.pageContent);
+  console.log(doc.metadata);
+});
+```
+
+---
+
+## Usage Patterns
+
+### Conversational Agent with Memory
+
+Build an agent that remembers user preferences:
+
+```typescript
+import { AzenMemoryStore } from '@azen-sh/langchain';
+import { ChatOpenAI } from 'langchain/chat_models/openai';
+import { initializeAgentExecutorWithOptions } from 'langchain/agents';
+import { Calculator } from 'langchain/tools/calculator';
+
+const memory = new AzenMemoryStore({
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_456',
+  appId: 'math-tutor',
+  topK: 3,
+});
+
+const model = new ChatOpenAI({ modelName: 'gpt-4-turbo' });
+const tools = [new Calculator()];
+
+const executor = await initializeAgentExecutorWithOptions(tools, model, {
+  agentType: 'chat-conversational-react-description',
+  memory,
+  verbose: true,
+});
+
+// First conversation
+await executor.call({
+  input: 'I prefer answers with step-by-step explanations.',
+});
+
+// Later conversation (memory persists)
+await executor.call({
+  input: 'What is 156 * 23?',
+});
+// Agent remembers to provide step-by-step explanation
+```
+
+---
+
+### RAG with Azen Vector Store
+
+Retrieve relevant context for generation:
+
+```typescript
+import { AzenVectorStore } from '@azen-sh/langchain';
+import { OpenAIEmbeddings } from 'langchain/embeddings/openai';
+import { RetrievalQAChain } from 'langchain/chains';
+import { ChatOpenAI } from 'langchain/chat_models/openai';
+
+// Create vector store
+const vectorStore = await AzenVectorStore.fromExistingIndex(
+  new OpenAIEmbeddings(),
+  {
+    baseUrl: 'http://localhost:3000',
+    userId: 'docs',
+    appId: 'documentation',
+  }
+);
+
+// Create retrieval chain
+const model = new ChatOpenAI({ modelName: 'gpt-4-turbo' });
+const chain = RetrievalQAChain.fromLLM(
+  model,
+  vectorStore.asRetriever(5)
+);
+
+// Query with automatic context retrieval
+const response = await chain.call({
+  query: 'How do I configure the embedding provider?',
+});
+
+console.log(response.text);
+```
+
+---
+
+### Adding Documents to Vector Store
+
+Ingest documents into Azen for retrieval:
+
+```typescript
+import { AzenVectorStore } from '@azen-sh/langchain';
+import { OpenAIEmbeddings } from 'langchain/embeddings/openai';
+import { Document } from 'langchain/document';
+
+const docs = [
+  new Document({
+    pageContent: 'Azen supports Ollama, OpenAI, and custom embedding providers.',
+    metadata: { source: 'docs', section: 'configuration' },
+  }),
+  new Document({
+    pageContent: 'Use EMBEDDING_PROVIDER=ollama for local embeddings.',
+    metadata: { source: 'docs', section: 'configuration' },
+  }),
+];
+
+const vectorStore = await AzenVectorStore.fromDocuments(
+  docs,
+  new OpenAIEmbeddings(),
+  {
+    baseUrl: 'http://localhost:3000',
+    userId: 'docs',
+    appId: 'documentation',
+  }
+);
+
+console.log('Documents indexed in Azen');
+```
+
+---
+
+### Multi-User Memory Isolation
+
+Keep user memories separate:
+
+```typescript
+async function createUserAgent(userId: string) {
+  const memory = new AzenMemoryStore({
+    baseUrl: 'http://localhost:3000',
+    userId,
+    appId: 'personal-assistant',
+  });
+
+  const model = new ChatOpenAI({ modelName: 'gpt-4-turbo' });
+
+  return new ConversationChain({
+    llm: model,
+    memory,
+  });
+}
+
+// Each user gets isolated memory
+const aliceAgent = await createUserAgent('alice');
+const bobAgent = await createUserAgent('bob');
+
+await aliceAgent.call({ input: 'I live in San Francisco' });
+await bobAgent.call({ input: 'I live in New York' });
+
+// Memories are kept separate
+await aliceAgent.call({ input: 'Where do I live?' });
+// Response: "You mentioned you live in San Francisco."
+
+await bobAgent.call({ input: 'Where do I live?' });
+// Response: "You mentioned you live in New York."
+```
+
+---
+
+### Temporal Context Windows
+
+Control memory retrieval time ranges:
+
+```typescript
+import { AzenMemoryStore } from '@azen-sh/langchain';
+
+const memory = new AzenMemoryStore({
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_789',
+  appId: 'support-bot',
+  topK: 10,
+  filter: {
+    // Only retrieve memories from the last 30 days
+    createdAfter: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
+  },
+});
+```
+
+---
+
+## Advanced: Custom Memory Loading
+
+Customize how memories are loaded into context:
+
+```typescript
+import { AzenMemoryStore } from '@azen-sh/langchain';
+import { BaseMemory } from 'langchain/memory';
+
+class CustomAzenMemory extends AzenMemoryStore {
+  async loadMemoryVariables(values: any): Promise<any> {
+    const memories = await this.search(values.input);
+
+    // Custom formatting
+    const context = memories
+      .filter(m => m.score > 0.8) // High relevance only
+      .map(m => `[${m.score.toFixed(2)}] ${m.memory.content}`)
+      .join('\n');
+
+    return {
+      history: context,
+      relevantMemories: memories.length,
+    };
+  }
+}
+
+const memory = new CustomAzenMemory({
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_123',
+});
+```
+
+---
+
+## Complete Example: Support Bot
+
+A support agent that remembers past issues:
+
+```typescript
+import { AzenMemoryStore } from '@azen-sh/langchain';
+import { ChatOpenAI } from 'langchain/chat_models/openai';
+import { ConversationChain } from 'langchain/chains';
+import { PromptTemplate } from 'langchain/prompts';
+
+const memory = new AzenMemoryStore({
+  baseUrl: 'http://localhost:3000',
+  userId: 'customer_001',
+  appId: 'support',
+  topK: 5,
+});
+
+const prompt = PromptTemplate.fromTemplate(`
+You are a technical support agent. Use conversation history to provide contextual help.
+
+Relevant past context:
+{history}
+
+Current question: {input}
+
+Provide helpful, context-aware support:
+`);
+
+const model = new ChatOpenAI({
+  modelName: 'gpt-4-turbo',
+  temperature: 0.3,
+});
+
+const chain = new ConversationChain({
+  llm: model,
+  memory,
+  prompt,
+});
+
+// Conversation 1
+await chain.call({
+  input: 'I am having trouble connecting to the API. I am using Node.js.',
+});
+
+// Store resolution
+await memory.add({
+  content: 'Issue resolved: Customer needed to update API key environment variable.',
+  metadata: { type: 'resolution', issue: 'api-connection' },
+});
+
+// Days later...
+await chain.call({
+  input: 'I am getting authentication errors again.',
+});
+// Agent recalls previous API connection issue and resolution
+```
+
+---
+
+## Environment Variables
+
+Add to your `.env`:
+
+```env
+AZEN_API_URL=http://localhost:3000
+OPENAI_API_KEY=sk-...
+```
+
+---
+
+## TypeScript Types
+
+Full type definitions are included:
+
+```typescript
+import type { 
+  AzenMemoryStoreConfig,
+  AzenVectorStoreConfig,
+  AzenMemory,
+} from '@azen-sh/langchain';
+
+const config: AzenMemoryStoreConfig = {
+  baseUrl: 'http://localhost:3000',
+  userId: 'user_123',
+  appId: 'my-app',
+  topK: 5,
+};
+```
+
+---
+
+## Comparison with LangChain Memory
+
+| Feature | BufferMemory | Azen Memory |
+|---------|--------------|-------------|
+| Persistence | In-memory only | PostgreSQL + Neo4j + Vector store |
+| Semantic search | No | Yes (vector embeddings) |
+| Cross-session | No | Yes |
+| Multi-user | Manual implementation | Built-in namespacing |
+| Graph relationships | No | Yes (Neo4j) |
+| TTL/Expiration | No | Yes |
+| Scalability | Limited by RAM | Database-backed |
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Learn about the underlying HTTP API
+  </Card>
+  <Card title="Vercel AI SDK" icon="bolt" href="/integrations/vercel-ai">
+    Integrate with Vercel AI
+  </Card>
+  <Card title="Graph Queries" icon="network-wired" href="/core/graph">
+    Explore Neo4j graph capabilities
+  </Card>
+  <Card title="Examples" icon="flask" href="/examples/langchain-agent">
+    See full LangChain examples
+  </Card>
+</CardGroup>

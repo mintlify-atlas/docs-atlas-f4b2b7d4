@@ -1,0 +1,751 @@
+---
+title: Monitoring and Observability
+description: Monitor Azen health, performance, and troubleshoot issues
+---
+
+Comprehensive monitoring is essential for maintaining a healthy Azen deployment. This guide covers health checks, logging, metrics, and observability best practices.
+
+## Health Checks
+
+Azen includes a built-in health check endpoint for monitoring service availability.
+
+### Health Endpoint
+
+**Endpoint:** `GET /health`
+
+**Implementation:** `server/src/routes/health.ts:5-9`
+
+```typescript
+healthRouter.get("/", (c) => c.json({
+  status: "ok",
+  timestamp: new Date().toISOString(),
+  version: "0.1.0"
+}));
+```
+
+### Test Health Check
+
+```bash
+curl http://localhost:3000/health
+```
+
+**Response:**
+```json
+{
+  "status": "ok",
+  "timestamp": "2026-03-05T10:00:00.000Z",
+  "version": "0.1.0"
+}
+```
+
+### Using Health Checks
+
+<CodeGroup>
+
+```yaml Docker Compose
+services:
+  azen:
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+```
+
+```yaml Kubernetes
+livenessProbe:
+  httpGet:
+    path: /health
+    port: 3000
+  initialDelaySeconds: 30
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+readinessProbe:
+  httpGet:
+    path: /health
+    port: 3000
+  initialDelaySeconds: 5
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 2
+```
+
+```bash Monitoring Script
+#!/bin/bash
+# health-check.sh
+
+RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:3000/health)
+
+if [ $RESPONSE -eq 200 ]; then
+  echo "✓ Service is healthy"
+  exit 0
+else
+  echo "✗ Service is unhealthy (HTTP $RESPONSE)"
+  exit 1
+fi
+```
+
+</CodeGroup>
+
+### Enhanced Health Checks
+
+For production, extend the health endpoint to check dependencies:
+
+```typescript
+import { Hono } from "hono"
+import { db } from "@azen-sh/core/db"
+import { neo4j } from "@azen-sh/core/graph"
+
+export const healthRouter = new Hono()
+
+healthRouter.get("/", async (c) => {
+  const checks = {
+    postgres: false,
+    neo4j: false,
+    redis: false
+  }
+
+  // Check PostgreSQL
+  try {
+    await db.execute(sql`SELECT 1`)
+    checks.postgres = true
+  } catch (e) {
+    console.error("PostgreSQL health check failed:", e)
+  }
+
+  // Check Neo4j
+  try {
+    await neo4j.verifyConnectivity()
+    checks.neo4j = true
+  } catch (e) {
+    console.error("Neo4j health check failed:", e)
+  }
+
+  // Check Redis
+  try {
+    await redis.ping()
+    checks.redis = true
+  } catch (e) {
+    console.error("Redis health check failed:", e)
+  }
+
+  const allHealthy = Object.values(checks).every(check => check)
+  const status = allHealthy ? "ok" : "degraded"
+
+  return c.json({
+    status,
+    timestamp: new Date().toISOString(),
+    version: "0.1.0",
+    checks
+  }, allHealthy ? 200 : 503)
+})
+```
+
+## Logging
+
+Azen uses Hono's built-in logger middleware for request logging.
+
+### Logger Configuration
+
+**Implementation:** `server/src/index.ts:15`
+
+```typescript
+import { logger } from "hono/logger"
+
+app.use("*", logger())
+```
+
+This logs all incoming requests:
+
+```
+<-- GET /health
+--> GET /health 200 2ms
+<-- POST /memories
+--> POST /memories 201 45ms
+```
+
+### Log Levels
+
+For production, implement structured logging with log levels:
+
+```typescript
+import pino from 'pino'
+
+const logger = pino({
+  level: process.env.LOG_LEVEL || 'info',
+  transport: process.env.NODE_ENV === 'development'
+    ? { target: 'pino-pretty' }
+    : undefined
+})
+
+// Usage
+logger.info({ userId: 'user_123' }, 'Memory created')
+logger.error({ err }, 'Database connection failed')
+```
+
+### Log Aggregation
+
+For production deployments, aggregate logs to a centralized system:
+
+<Tabs>
+  <Tab title="CloudWatch (AWS)">
+    ```bash
+    # Install CloudWatch agent
+    docker run -d \
+      --log-driver=awslogs \
+      --log-opt awslogs-group=azen \
+      --log-opt awslogs-stream=api \
+      azen:latest
+    ```
+  </Tab>
+  
+  <Tab title="Cloud Logging (GCP)">
+    ```yaml
+    # GKE automatically collects logs
+    # View in Cloud Logging console
+    gcloud logging read "resource.type=k8s_container AND resource.labels.pod_name=azen-*"
+    ```
+  </Tab>
+  
+  <Tab title="ELK Stack">
+    ```yaml
+    # docker-compose.yml
+    services:
+      azen:
+        logging:
+          driver: "json-file"
+          options:
+            max-size: "10m"
+            max-file: "3"
+      
+      filebeat:
+        image: docker.elastic.co/beats/filebeat:8.0.0
+        volumes:
+          - /var/lib/docker/containers:/var/lib/docker/containers:ro
+        environment:
+          ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ```
+  </Tab>
+</Tabs>
+
+### Error Logging
+
+The error handler logs all unhandled errors:
+
+**Implementation:** `server/src/index.ts:21-24`
+
+```typescript
+app.onError((err, c) => {
+  console.error(err)
+  return c.json({ error: err.message }, 500)
+})
+```
+
+Enhance with structured error logging:
+
+```typescript
+app.onError((err, c) => {
+  logger.error({
+    err,
+    path: c.req.path,
+    method: c.req.method,
+    userId: c.req.header('X-User-ID')
+  }, 'Request failed')
+  
+  return c.json({ error: err.message }, 500)
+})
+```
+
+## Metrics and Monitoring
+
+### Application Metrics
+
+Implement custom metrics for key operations:
+
+```typescript
+import { Counter, Histogram, Registry } from 'prom-client'
+
+const register = new Registry()
+
+const memoriesCreated = new Counter({
+  name: 'azen_memories_created_total',
+  help: 'Total number of memories created',
+  labelNames: ['status'],
+  registers: [register]
+})
+
+const searchDuration = new Histogram({
+  name: 'azen_search_duration_seconds',
+  help: 'Search request duration',
+  buckets: [0.01, 0.05, 0.1, 0.5, 1, 2, 5],
+  registers: [register]
+})
+
+const embeddingDuration = new Histogram({
+  name: 'azen_embedding_duration_seconds',
+  help: 'Embedding generation duration',
+  labelNames: ['provider'],
+  registers: [register]
+})
+
+// Expose metrics endpoint
+app.get('/metrics', async (c) => {
+  return c.text(await register.metrics())
+})
+```
+
+### Infrastructure Metrics
+
+<AccordionGroup>
+
+<Accordion title="PostgreSQL Metrics">
+
+```sql
+-- Connection count
+SELECT count(*) FROM pg_stat_activity;
+
+-- Database size
+SELECT pg_size_pretty(pg_database_size('azen'));
+
+-- Table sizes
+SELECT 
+  schemaname,
+  tablename,
+  pg_size_pretty(pg_total_relation_size(schemaname||'.'||tablename)) as size
+FROM pg_tables
+WHERE schemaname = 'public'
+ORDER BY pg_total_relation_size(schemaname||'.'||tablename) DESC;
+
+-- Slow queries
+SELECT 
+  query,
+  calls,
+  mean_exec_time,
+  max_exec_time
+FROM pg_stat_statements
+ORDER BY mean_exec_time DESC
+LIMIT 10;
+```
+
+Export to Prometheus using [postgres_exporter](https://github.com/prometheus-community/postgres_exporter).
+
+</Accordion>
+
+<Accordion title="Redis Metrics">
+
+```bash
+# Connected clients
+redis-cli INFO clients
+
+# Memory usage
+redis-cli INFO memory
+
+# Keyspace statistics
+redis-cli INFO keyspace
+
+# Command stats
+redis-cli INFO commandstats
+```
+
+Export to Prometheus using [redis_exporter](https://github.com/oliver006/redis_exporter).
+
+</Accordion>
+
+<Accordion title="Neo4j Metrics">
+
+Neo4j exposes metrics via JMX or Prometheus:
+
+```yaml
+# neo4j.conf
+metrics.enabled=true
+metrics.prometheus.enabled=true
+metrics.prometheus.endpoint=localhost:2004
+```
+
+Key metrics:
+- Transaction count and duration
+- Query execution time
+- Node and relationship counts
+- Page cache hit ratio
+
+</Accordion>
+
+<Accordion title="Qdrant Metrics">
+
+Qdrant exposes Prometheus metrics at `/metrics`:
+
+```bash
+curl http://localhost:6333/metrics
+```
+
+Key metrics:
+- Collection size
+- Search latency
+- Indexing progress
+- Memory usage
+
+</Accordion>
+
+</AccordionGroup>
+
+### Monitoring Stack Setup
+
+Deploy a complete monitoring stack:
+
+<CodeGroup>
+
+```yaml Prometheus
+# prometheus.yml
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'azen'
+    static_configs:
+      - targets: ['azen:3000']
+  
+  - job_name: 'postgres'
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+  
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis-exporter:9121']
+  
+  - job_name: 'qdrant'
+    static_configs:
+      - targets: ['qdrant:6333']
+```
+
+```yaml Docker Compose
+services:
+  prometheus:
+    image: prom/prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+  
+  grafana:
+    image: grafana/grafana
+    ports:
+      - "3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - grafana_data:/var/lib/grafana
+  
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter
+    environment:
+      DATA_SOURCE_NAME: postgresql://user:pass@postgres:5432/azen?sslmode=disable
+  
+  redis-exporter:
+    image: oliver006/redis_exporter
+    environment:
+      REDIS_ADDR: redis:6379
+
+volumes:
+  prometheus_data:
+  grafana_data:
+```
+
+</CodeGroup>
+
+### Grafana Dashboards
+
+Create dashboards for:
+
+<Steps>
+
+### API Performance
+- Request rate (requests/sec)
+- Response time (p50, p95, p99)
+- Error rate
+- Active connections
+
+### Memory Operations
+- Memories created/updated/deleted per minute
+- Search queries per minute
+- Average search duration
+- Embedding generation time
+
+### Infrastructure Health
+- CPU and memory usage
+- Database connection pool usage
+- Disk I/O and space
+- Network throughput
+
+### Business Metrics
+- Total memories stored
+- Active users
+- Memories per user/app
+- Search result relevance (if tracked)
+
+</Steps>
+
+## Alerting
+
+### Alert Rules
+
+Configure alerts for critical conditions:
+
+```yaml
+# prometheus-alerts.yml
+groups:
+  - name: azen
+    rules:
+      - alert: HighErrorRate
+        expr: rate(azen_requests_total{status="500"}[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate detected"
+          description: "Error rate is {{ $value }} errors/sec"
+      
+      - alert: SlowSearchQueries
+        expr: histogram_quantile(0.95, azen_search_duration_seconds) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Search queries are slow"
+          description: "95th percentile is {{ $value }}s"
+      
+      - alert: DatabaseConnectionPoolExhausted
+        expr: pg_stat_activity_count > 18
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection pool near capacity"
+      
+      - alert: HighMemoryUsage
+        expr: (process_resident_memory_bytes / 1024 / 1024) > 4096
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage: {{ $value }}MB"
+```
+
+### Notification Channels
+
+Configure Alertmanager to send notifications:
+
+```yaml
+# alertmanager.yml
+route:
+  receiver: 'slack'
+  group_by: ['alertname', 'severity']
+  group_wait: 10s
+  group_interval: 5m
+  repeat_interval: 12h
+
+receivers:
+  - name: 'slack'
+    slack_configs:
+      - api_url: 'https://hooks.slack.com/services/YOUR/WEBHOOK/URL'
+        channel: '#azen-alerts'
+        title: '{{ .GroupLabels.alertname }}'
+        text: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+```
+
+## Distributed Tracing
+
+Implement distributed tracing for debugging complex requests:
+
+```typescript
+import { trace, context } from '@opentelemetry/api'
+import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
+import { JaegerExporter } from '@opentelemetry/exporter-jaeger'
+
+const provider = new NodeTracerProvider()
+const exporter = new JaegerExporter({
+  endpoint: 'http://jaeger:14268/api/traces'
+})
+provider.addSpanProcessor(new BatchSpanProcessor(exporter))
+provider.register()
+
+const tracer = trace.getTracer('azen')
+
+// Trace memory creation
+async function createMemory(data: MemoryInput) {
+  const span = tracer.startSpan('createMemory')
+  
+  try {
+    // Database insert
+    const insertSpan = tracer.startSpan('db.insert', { parent: span })
+    const memory = await db.insert(memories).values(data)
+    insertSpan.end()
+    
+    // Generate embedding
+    const embedSpan = tracer.startSpan('embedding.generate', { parent: span })
+    const vector = await embeddingProvider.embed(data.content)
+    embedSpan.end()
+    
+    // Store vector
+    const vectorSpan = tracer.startSpan('vector.upsert', { parent: span })
+    await vectorStore.upsert(memory.id, vector)
+    vectorSpan.end()
+    
+    span.setStatus({ code: SpanStatusCode.OK })
+    return memory
+  } catch (error) {
+    span.recordException(error)
+    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
+    throw error
+  } finally {
+    span.end()
+  }
+}
+```
+
+## Performance Profiling
+
+### Bun Built-in Profiler
+
+Bun includes a built-in profiler:
+
+```bash
+# CPU profiling
+bun --profile run server/src/index.ts
+
+# Heap snapshots
+bun --heap-snapshot run server/src/index.ts
+```
+
+### Database Query Profiling
+
+Log slow queries in PostgreSQL:
+
+```sql
+-- postgresql.conf
+log_min_duration_statement = 1000  -- Log queries > 1s
+log_line_prefix = '%t [%p]: [%l-1] user=%u,db=%d,app=%a,client=%h '
+```
+
+## Troubleshooting Common Issues
+
+### High Memory Usage
+
+<Steps>
+
+### Check memory metrics
+
+```bash
+docker stats azen
+```
+
+### Identify memory leaks
+
+```bash
+bun --heap-snapshot run server/src/index.ts
+# Analyze with Chrome DevTools
+```
+
+### Reduce connection pool size
+
+```env
+DATABASE_URL=postgresql://...?pool_max=10
+```
+
+### Implement pagination
+
+Avoid loading large result sets into memory.
+
+</Steps>
+
+### Slow Search Queries
+
+<Steps>
+
+### Check vector index
+
+```sql
+-- Verify index exists
+\d memories
+
+-- Rebuild if needed
+REINDEX INDEX idx_memories_embedding;
+```
+
+### Optimize embedding dimensions
+
+Use smaller models if quality is acceptable:
+
+```env
+EMBEDDING_MODEL=text-embedding-3-small  # 1536 dims instead of 3072
+```
+
+### Consider Qdrant
+
+Switch to Qdrant for large datasets:
+
+```env
+VECTOR_STORE=qdrant
+```
+
+</Steps>
+
+### Database Connection Errors
+
+<Steps>
+
+### Verify connectivity
+
+```bash
+psql $DATABASE_URL -c "SELECT 1"
+```
+
+### Check connection limits
+
+```sql
+SELECT count(*) FROM pg_stat_activity;
+SHOW max_connections;
+```
+
+### Increase max connections
+
+```sql
+ALTER SYSTEM SET max_connections = 200;
+SELECT pg_reload_conf();
+```
+
+</Steps>
+
+## Observability Checklist
+
+- [ ] Health checks configured and monitored
+- [ ] Structured logging with appropriate levels
+- [ ] Logs aggregated to centralized system
+- [ ] Key metrics instrumented (requests, latency, errors)
+- [ ] Infrastructure metrics collected (CPU, memory, disk)
+- [ ] Grafana dashboards created
+- [ ] Alerts configured for critical conditions
+- [ ] Alert notifications tested
+- [ ] On-call runbooks documented
+- [ ] Distributed tracing implemented (optional)
+- [ ] Regular performance reviews scheduled
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Production" icon="rocket" href="/deployment/production">
+    Production deployment best practices
+  </Card>
+  <Card title="Configuration" icon="gear" href="/deployment/configuration">
+    Fine-tune configuration for optimal performance
+  </Card>
+  <Card title="Vector Stores" icon="database" href="/deployment/vector-stores">
+    Optimize vector store performance
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Understand API endpoints for better monitoring
+  </Card>
+</CardGroup>

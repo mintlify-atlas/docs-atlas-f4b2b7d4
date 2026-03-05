@@ -1,0 +1,484 @@
+---
+title: Vercel AI SDK
+description: Integrate Azen memory into your Vercel AI SDK chatbots and agents
+---
+
+The Vercel AI SDK integration makes it seamless to add persistent memory to your AI applications. Store conversation context, user preferences, and facts across sessions with minimal code.
+
+## Overview
+
+The `@azen-sh/vercel-ai` package provides:
+
+- **Automatic memory retrieval** before generating responses
+- **Context injection** into your prompts
+- **Memory persistence** after conversations
+- **Semantic search** for relevant past interactions
+
+---
+
+## Installation
+
+Install the Azen Vercel AI integration package:
+
+```bash
+bun install @azen-sh/vercel-ai
+```
+
+Or with npm:
+
+```bash
+npm install @azen-sh/vercel-ai
+```
+
+---
+
+## Quick Start
+
+Here's a minimal example of adding memory to a Next.js chatbot:
+
+```typescript app/api/chat/route.ts
+import { OpenAI } from '@ai-sdk/openai';
+import { streamText } from 'ai';
+import { AzenMemory } from '@azen-sh/vercel-ai';
+
+const openai = OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+});
+
+const memory = new AzenMemory({
+  baseUrl: process.env.AZEN_API_URL || 'http://localhost:3000',
+});
+
+export async function POST(req: Request) {
+  const { messages, userId } = await req.json();
+  const userMessage = messages[messages.length - 1].content;
+
+  // Retrieve relevant memories before generating response
+  const context = await memory.search({
+    userId,
+    appId: 'my-chatbot',
+    query: userMessage,
+    topK: 5,
+  });
+
+  // Inject memories into system prompt
+  const systemPrompt = `You are a helpful assistant with access to conversation history.
+
+Relevant memories:
+${context.map(r => `- ${r.memory.content} (score: ${r.score})`).join('\n')}
+
+Use this context to provide personalized responses.`;
+
+  const result = await streamText({
+    model: openai('gpt-4-turbo'),
+    messages: [
+      { role: 'system', content: systemPrompt },
+      ...messages,
+    ],
+  });
+
+  return result.toAIStreamResponse();
+}
+```
+
+---
+
+## API Reference
+
+### AzenMemory Constructor
+
+Create a new Azen memory client.
+
+```typescript
+const memory = new AzenMemory({
+  baseUrl: 'http://localhost:3000',
+  defaultAppId: 'my-app',
+});
+```
+
+**Options:**
+
+<ParamField path="baseUrl" type="string" required>
+  URL of your Azen API server
+</ParamField>
+
+<ParamField path="defaultAppId" type="string" default="default">
+  Default application namespace for all operations
+</ParamField>
+
+---
+
+### memory.add()
+
+Store a new memory.
+
+```typescript
+await memory.add({
+  userId: 'user_123',
+  appId: 'my-chatbot',
+  content: 'User prefers dark mode',
+  metadata: { source: 'settings', priority: 'high' },
+});
+```
+
+**Parameters:**
+
+<ParamField path="userId" type="string" required>
+  User identifier
+</ParamField>
+
+<ParamField path="appId" type="string">
+  Application namespace (uses defaultAppId if omitted)
+</ParamField>
+
+<ParamField path="content" type="string" required>
+  Memory content
+</ParamField>
+
+<ParamField path="metadata" type="object">
+  Additional metadata
+</ParamField>
+
+<ParamField path="expiresAt" type="Date">
+  Optional expiration date
+</ParamField>
+
+**Returns:** Promise resolving to the created memory object.
+
+---
+
+### memory.search()
+
+Search for relevant memories using semantic similarity.
+
+```typescript
+const results = await memory.search({
+  userId: 'user_123',
+  query: 'user interface preferences',
+  topK: 3,
+});
+
+results.forEach(result => {
+  console.log(`${result.memory.content} (${result.score})`);
+});
+```
+
+**Parameters:**
+
+<ParamField path="userId" type="string" required>
+  User identifier
+</ParamField>
+
+<ParamField path="appId" type="string">
+  Application namespace (uses defaultAppId if omitted)
+</ParamField>
+
+<ParamField path="query" type="string" required>
+  Search query
+</ParamField>
+
+<ParamField path="topK" type="number" default={10}>
+  Maximum number of results
+</ParamField>
+
+<ParamField path="filter" type="object">
+  Metadata filter conditions
+</ParamField>
+
+**Returns:** Promise resolving to an array of `{ memory, score }` objects sorted by relevance.
+
+---
+
+### memory.list()
+
+List all memories for a user.
+
+```typescript
+const memories = await memory.list({
+  userId: 'user_123',
+  appId: 'my-chatbot',
+});
+```
+
+**Returns:** Promise resolving to an array of memory objects.
+
+---
+
+### memory.delete()
+
+Delete a specific memory.
+
+```typescript
+await memory.delete('mem_01jk...');
+```
+
+---
+
+### memory.deleteAll()
+
+Delete all memories for a user.
+
+```typescript
+await memory.deleteAll({
+  userId: 'user_123',
+  appId: 'my-chatbot',
+});
+```
+
+---
+
+## Advanced Patterns
+
+### Automatic Memory Extraction
+
+Use AI to automatically extract memorable facts from conversations:
+
+```typescript
+import { generateObject } from 'ai';
+import { z } from 'zod';
+
+async function extractAndStoreMemories(
+  userId: string,
+  conversation: string[]
+) {
+  const extraction = await generateObject({
+    model: openai('gpt-4-turbo'),
+    schema: z.object({
+      memories: z.array(z.object({
+        content: z.string(),
+        importance: z.enum(['low', 'medium', 'high']),
+      })),
+    }),
+    prompt: `Extract memorable facts about the user from this conversation:
+
+${conversation.join('\n\n')}
+
+Focus on preferences, personal details, and recurring themes.`,
+  });
+
+  // Store extracted memories
+  for (const mem of extraction.object.memories) {
+    if (mem.importance !== 'low') {
+      await memory.add({
+        userId,
+        content: mem.content,
+        metadata: { importance: mem.importance, source: 'auto-extracted' },
+      });
+    }
+  }
+}
+```
+
+---
+
+### Memory-Aware Streaming
+
+Provide memory context while streaming responses:
+
+```typescript
+export async function POST(req: Request) {
+  const { messages, userId } = await req.json();
+  const userMessage = messages[messages.length - 1].content;
+
+  // Parallel operations for performance
+  const [context, streamResult] = await Promise.all([
+    memory.search({ userId, query: userMessage, topK: 5 }),
+    streamText({
+      model: openai('gpt-4-turbo'),
+      messages,
+      onFinish: async ({ text }) => {
+        // Store important facts from the AI's response
+        if (text.includes('remember') || text.includes('noted')) {
+          await memory.add({
+            userId,
+            content: text,
+            metadata: { type: 'assistant-fact' },
+          });
+        }
+      },
+    }),
+  ]);
+
+  return streamResult.toAIStreamResponse();
+}
+```
+
+---
+
+### Temporal Memory Decay
+
+Set expiration dates for temporary memories:
+
+```typescript
+// Memory expires in 7 days
+const expiresAt = new Date();
+expiresAt.setDate(expiresAt.getDate() + 7);
+
+await memory.add({
+  userId: 'user_123',
+  content: 'User is currently working on a TypeScript migration project',
+  metadata: { temporary: true },
+  expiresAt,
+});
+```
+
+---
+
+### Multi-Agent Memory Sharing
+
+Share memories across different AI agents:
+
+```typescript
+// Store in shared app namespace
+await memory.add({
+  userId: 'user_123',
+  appId: 'shared-context',
+  content: 'User prefers concise technical explanations',
+});
+
+// Both agents can access shared memories
+const codingAgent = new AzenMemory({ baseUrl, defaultAppId: 'shared-context' });
+const writingAgent = new AzenMemory({ baseUrl, defaultAppId: 'shared-context' });
+```
+
+---
+
+## Full Example: Next.js Chatbot
+
+Complete implementation with memory persistence:
+
+<CodeGroup>
+
+```typescript app/api/chat/route.ts
+import { OpenAI } from '@ai-sdk/openai';
+import { streamText } from 'ai';
+import { AzenMemory } from '@azen-sh/vercel-ai';
+
+const openai = OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const memory = new AzenMemory({
+  baseUrl: process.env.AZEN_API_URL || 'http://localhost:3000',
+  defaultAppId: 'nextjs-chatbot',
+});
+
+export async function POST(req: Request) {
+  const { messages, userId } = await req.json();
+  const userMessage = messages[messages.length - 1].content;
+
+  // Retrieve relevant context
+  const context = await memory.search({
+    userId,
+    query: userMessage,
+    topK: 5,
+  });
+
+  const systemPrompt = buildSystemPrompt(context);
+
+  const result = await streamText({
+    model: openai('gpt-4-turbo'),
+    messages: [
+      { role: 'system', content: systemPrompt },
+      ...messages,
+    ],
+    onFinish: async ({ text }) => {
+      // Extract and store new memories
+      await storeConversationMemory(userId, userMessage, text);
+    },
+  });
+
+  return result.toAIStreamResponse();
+}
+
+function buildSystemPrompt(context: any[]) {
+  if (context.length === 0) {
+    return 'You are a helpful assistant.';
+  }
+
+  return `You are a helpful assistant with memory of past conversations.
+
+Relevant context from previous interactions:
+${context.map((r, i) => `${i + 1}. ${r.memory.content}`).join('\n')}
+
+Use this context naturally in your responses.`;
+}
+
+async function storeConversationMemory(
+  userId: string,
+  userMessage: string,
+  assistantResponse: string
+) {
+  // Store important user statements
+  if (userMessage.length > 50) {
+    await memory.add({
+      userId,
+      content: userMessage,
+      metadata: { type: 'user-message', timestamp: new Date().toISOString() },
+    });
+  }
+}
+```
+
+```typescript components/Chat.tsx
+'use client';
+
+import { useChat } from 'ai/react';
+
+export default function Chat({ userId }: { userId: string }) {
+  const { messages, input, handleInputChange, handleSubmit } = useChat({
+    api: '/api/chat',
+    body: { userId },
+  });
+
+  return (
+    <div className="flex flex-col h-screen">
+      <div className="flex-1 overflow-y-auto p-4">
+        {messages.map(m => (
+          <div key={m.id} className={`mb-4 ${m.role === 'user' ? 'text-right' : ''}`}>
+            <span className="font-bold">{m.role}: </span>
+            {m.content}
+          </div>
+        ))}
+      </div>
+      <form onSubmit={handleSubmit} className="p-4 border-t">
+        <input
+          value={input}
+          onChange={handleInputChange}
+          placeholder="Say something..."
+          className="w-full p-2 border rounded"
+        />
+      </form>
+    </div>
+  );
+}
+```
+
+</CodeGroup>
+
+---
+
+## Environment Variables
+
+Add to your `.env.local`:
+
+```env
+AZEN_API_URL=http://localhost:3000
+OPENAI_API_KEY=sk-...
+```
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Explore the underlying HTTP API
+  </Card>
+  <Card title="LangChain" icon="link" href="/integrations/langchain">
+    Use Azen with LangChain agents
+  </Card>
+  <Card title="Examples" icon="flask" href="/examples/nextjs-chatbot">
+    See full Next.js chatbot example
+  </Card>
+  <Card title="Deployment" icon="rocket" href="/deployment/vercel">
+    Deploy to Vercel
+  </Card>
+</CardGroup>

@@ -1,0 +1,417 @@
+---
+title: Docker Setup
+description: Understanding and configuring Azen's Docker infrastructure
+---
+
+Azen uses Docker Compose to orchestrate all backend services required for operation. This guide explains the Docker setup and how to customize it.
+
+## Overview
+
+Azen's Docker setup includes four core services:
+
+- **PostgreSQL with pgvector** - Primary database and vector storage
+- **Redis** - Caching and rate limiting
+- **Neo4j** - Graph database for memory relationships
+- **Qdrant** - Optional standalone vector database
+
+## Docker Compose File
+
+The development Docker setup is defined in `docker-compose.dev.yml`:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d
+```
+
+## Service Configuration
+
+### PostgreSQL with pgvector
+
+```yaml
+postgres:
+  image: pgvector/pgvector:pg16
+  environment:
+    POSTGRES_DB: azen_dev
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres
+  ports:
+    - "5432:5432"
+  volumes:
+    - pgdata_dev:/var/lib/postgresql/data
+    - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql
+```
+
+**Key features:**
+- Uses PostgreSQL 16 with pgvector extension pre-installed
+- Persistent data storage via Docker volume `pgdata_dev`
+- Initialization script mounted for schema setup
+- Exposed on port `5432`
+
+**Connection string:**
+```env
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+```
+
+<Note>
+The `pgvector/pgvector:pg16` image includes the pgvector extension, which provides vector similarity search capabilities directly in PostgreSQL.
+</Note>
+
+### Redis
+
+```yaml
+redis:
+  image: redis:7-alpine
+  ports:
+    - "6379:6379"
+  volumes:
+    - redisdata_dev:/data
+```
+
+**Key features:**
+- Lightweight Alpine-based Redis 7 image
+- Persistent data storage via Docker volume `redisdata_dev`
+- Exposed on default port `6379`
+
+**Connection string:**
+```env
+REDIS_URL=redis://localhost:6379
+```
+
+<Note>
+Redis is currently used for caching and will be utilized for rate limiting in future versions.
+</Note>
+
+### Neo4j
+
+```yaml
+neo4j:
+  image: neo4j:5
+  environment:
+    NEO4J_AUTH: neo4j/password
+  ports:
+    - "7474:7474"  # HTTP Browser UI
+    - "7687:7687"  # Bolt Protocol
+  volumes:
+    - neo4jdata_dev:/data
+    - ./docker/neo4j/init.cypher:/var/lib/neo4j/import/init.cypher
+```
+
+**Key features:**
+- Neo4j 5 for graph database operations
+- Browser UI accessible at `http://localhost:7474`
+- Bolt protocol for application connections on port `7687`
+- Persistent data storage via Docker volume `neo4jdata_dev`
+- Initialization script for graph schema setup
+
+**Connection configuration:**
+```env
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+```
+
+<Warning>
+The default Neo4j password is `password`. Change this in production environments by updating the `NEO4J_AUTH` environment variable.
+</Warning>
+
+### Qdrant
+
+```yaml
+qdrant:
+  image: qdrant/qdrant
+  ports:
+    - "6333:6333"
+  volumes:
+    - qdrantdata_dev:/qdrant/storage
+```
+
+**Key features:**
+- Latest Qdrant vector database
+- REST API exposed on port `6333`
+- Persistent storage via Docker volume `qdrantdata_dev`
+- Web UI available at `http://localhost:6333/dashboard`
+
+**Connection configuration:**
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+<Note>
+Qdrant is optional. If you're using `VECTOR_STORE=pgvector`, you don't need to run Qdrant.
+</Note>
+
+## Volume Management
+
+All services use named Docker volumes for data persistence:
+
+```yaml
+volumes:
+  pgdata_dev:
+  redisdata_dev:
+  neo4jdata_dev:
+  qdrantdata_dev:
+```
+
+### List volumes
+
+```bash
+docker volume ls
+```
+
+### Inspect a volume
+
+```bash
+docker volume inspect azen-sh_pgdata_dev
+```
+
+### Remove all volumes (destructive)
+
+<Warning>
+This will permanently delete all data. Use with caution.
+</Warning>
+
+```bash
+docker compose -f docker-compose.dev.yml down -v
+```
+
+## Common Docker Commands
+
+### Start all services
+
+```bash
+docker compose -f docker-compose.dev.yml up -d
+```
+
+### Stop all services
+
+```bash
+docker compose -f docker-compose.dev.yml stop
+```
+
+### View service logs
+
+<CodeGroup>
+
+```bash All services
+docker compose -f docker-compose.dev.yml logs -f
+```
+
+```bash Specific service
+docker compose -f docker-compose.dev.yml logs -f postgres
+```
+
+```bash Last 100 lines
+docker compose -f docker-compose.dev.yml logs --tail=100
+```
+
+</CodeGroup>
+
+### Check service status
+
+```bash
+docker compose -f docker-compose.dev.yml ps
+```
+
+### Restart a service
+
+```bash
+docker compose -f docker-compose.dev.yml restart postgres
+```
+
+### Remove services and volumes
+
+```bash
+docker compose -f docker-compose.dev.yml down -v
+```
+
+## Customizing the Setup
+
+### Change exposed ports
+
+If default ports conflict with existing services, modify the port mappings:
+
+```yaml
+postgres:
+  ports:
+    - "5433:5432"  # Expose on 5433 instead of 5432
+```
+
+Then update your `.env`:
+
+```env
+DATABASE_URL=postgresql://postgres:postgres@localhost:5433/azen_dev
+```
+
+### Use custom PostgreSQL credentials
+
+```yaml
+postgres:
+  environment:
+    POSTGRES_DB: azen_prod
+    POSTGRES_USER: azen_user
+    POSTGRES_PASSWORD: secure_password_here
+```
+
+Update `.env` accordingly:
+
+```env
+DATABASE_URL=postgresql://azen_user:secure_password_here@localhost:5432/azen_prod
+```
+
+### Resource limits
+
+Add resource constraints for production deployments:
+
+```yaml
+postgres:
+  image: pgvector/pgvector:pg16
+  deploy:
+    resources:
+      limits:
+        cpus: '2'
+        memory: 4G
+      reservations:
+        cpus: '1'
+        memory: 2G
+```
+
+## Initialization Scripts
+
+Azen includes initialization scripts for database setup:
+
+### PostgreSQL initialization
+
+Located at `docker/postgres/init.sql`, this script:
+- Creates the pgvector extension
+- Sets up initial database schema (if not using migrations)
+- Configures database-level settings
+
+### Neo4j initialization
+
+Located at `docker/neo4j/init.cypher`, this script:
+- Creates graph constraints and indexes
+- Sets up initial node labels
+- Configures relationship types
+
+<Note>
+These scripts run only when volumes are first created. To re-run them, you must remove the volumes and recreate containers.
+</Note>
+
+## Service Health Checks
+
+Verify that all services are healthy:
+
+<CodeGroup>
+
+```bash PostgreSQL
+docker compose -f docker-compose.dev.yml exec postgres pg_isready -U postgres
+```
+
+```bash Redis
+docker compose -f docker-compose.dev.yml exec redis redis-cli ping
+```
+
+```bash Neo4j
+curl http://localhost:7474/db/neo4j/tx/commit
+```
+
+```bash Qdrant
+curl http://localhost:6333/health
+```
+
+</CodeGroup>
+
+## Troubleshooting
+
+### Service won't start
+
+Check logs for the specific service:
+
+```bash
+docker compose -f docker-compose.dev.yml logs postgres
+```
+
+### Port already in use
+
+Find and stop the conflicting process:
+
+```bash
+lsof -i :5432
+```
+
+Or change the port mapping in `docker-compose.dev.yml`.
+
+### Data corruption
+
+If data becomes corrupted, remove volumes and recreate:
+
+```bash
+docker compose -f docker-compose.dev.yml down -v
+docker compose -f docker-compose.dev.yml up -d
+bun run --filter ./core db:migrate
+```
+
+### Container out of memory
+
+Increase Docker Desktop memory allocation or add resource limits to specific services.
+
+## Production Considerations
+
+For production deployments:
+
+<Steps>
+
+### Create a production compose file
+
+Create `docker-compose.prod.yml` with:
+- Strong passwords
+- Resource limits
+- Health checks
+- Restart policies
+- Network isolation
+
+### Use Docker secrets
+
+Store sensitive data in Docker secrets instead of environment variables:
+
+```yaml
+secrets:
+  postgres_password:
+    external: true
+
+services:
+  postgres:
+    secrets:
+      - postgres_password
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+```
+
+### Enable SSL/TLS
+
+Configure SSL for PostgreSQL and Neo4j connections in production.
+
+### Set up monitoring
+
+Add monitoring containers (Prometheus, Grafana) to track service health and performance.
+
+</Steps>
+
+See the [Production Deployment](/deployment/production) guide for comprehensive production setup instructions.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration" icon="gear" href="/deployment/configuration">
+    Configure environment variables for Docker services
+  </Card>
+  <Card title="Production" icon="rocket" href="/deployment/production">
+    Production-ready Docker setup and best practices
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/deployment/monitoring">
+    Monitor Docker services and container health
+  </Card>
+  <Card title="Vector Stores" icon="database" href="/deployment/vector-stores">
+    Learn about pgvector vs Qdrant trade-offs
+  </Card>
+</CardGroup>

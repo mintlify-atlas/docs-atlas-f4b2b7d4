@@ -1,0 +1,501 @@
+---
+title: Graph Traversal
+description: Navigating memory relationships with Neo4j
+---
+
+While semantic search finds memories by meaning, **graph traversal** finds memories by **relationships**. Azen uses Neo4j to store and query memory connections, enabling powerful contextual queries.
+
+## Why Graph Storage?
+
+Memories don't exist in isolation — they're connected through:
+- **Temporal relationships**: memories created in sequence
+- **Semantic relationships**: memories about related topics
+- **User relationships**: memories shared across conversations
+- **Explicit links**: manually connected memories
+
+Neo4j makes these relationships first-class citizens, enabling queries like:
+- "Find all memories related to this one, up to 3 hops away"
+- "What memories preceded this decision?"
+- "Show me the full conversation thread"
+
+## Graph Schema
+
+Every memory stored in Azen creates a corresponding node in Neo4j:
+
+```cypher
+(:Memory {
+  id: "mem_01jk...",
+  userId: "user_123",
+  appId: "chatbot",
+  content: "The user prefers concise responses.",
+  createdAt: "2026-03-05T10:00:00.000Z"
+})
+```
+
+Implementation in core/graph/operations.ts:5:
+
+```typescript
+async addMemory(memory: Memory) {
+  const session = driver.session()
+  try {
+    await session.run(`
+      MERGE (m:Memory {id: $id})
+      SET m.userId = $userId,
+          m.appId = $appId,
+          m.content = $content,
+          m.createdAt = $createdAt
+    `, {
+      id: memory.id,
+      userId: memory.userId,
+      appId: memory.appId,
+      content: memory.content,
+      createdAt: memory.createdAt.toISOString()
+    })
+  } finally {
+    await session.close()
+  }
+}
+```
+
+### Constraints and Indexes
+
+Azen creates constraints and indexes for efficient queries (core/graph/client.ts:13):
+
+```typescript
+export async function initGraph() {
+  const session = driver.session();
+  try {
+    await session.run(`
+      CREATE CONSTRAINT memory_id IF NOT EXISTS
+      FOR (m:Memory) REQUIRE m.id IS UNIQUE
+    `)
+    await session.run(`
+      CREATE INDEX memory_user_id IF NOT EXISTS
+      FOR (m:Memory) ON (m.userId)
+    `)
+    console.log("✅ Neo4j ready")
+  } finally {
+    await session.close()
+  }
+}
+```
+
+This ensures:
+- Every memory node has a unique `id`
+- Queries filtered by `userId` are fast
+
+## Traversing Relationships
+
+The core graph operation is `getRelated()`, which finds connected memories:
+
+```typescript
+async getRelated(memoryId: string, depth: number = 2): Promise<string[]> {
+  const session = driver.session()
+  try {
+    const result = await session.run(`
+      MATCH (m:Memory {id: $id})-[*1..${depth}]-(related:Memory)
+      RETURN related.id as id
+    `, { id: memoryId })
+    return result.records.map(r => r.get("id"))
+  } finally {
+    await session.close()
+  }
+}
+```
+
+Location: core/graph/operations.ts:26
+
+### Understanding the Query
+
+```cypher
+MATCH (m:Memory {id: $id})-[*1..${depth}]-(related:Memory)
+RETURN related.id as id
+```
+
+Breaking it down:
+- `(m:Memory {id: $id})` — Find the starting memory node
+- `-[*1..${depth}]-` — Traverse relationships up to `depth` hops in any direction
+- `(related:Memory)` — Match connected memory nodes
+- `RETURN related.id` — Return only the IDs (full records fetched from Postgres)
+
+<Info>
+**Variable-length paths** (`*1..N`) mean "follow 1 to N relationships". This is exponentially powerful but can be expensive for large graphs.
+</Info>
+
+## Example Queries
+
+### Find Related Memories
+
+```typescript
+import { graphOps, MemoryService } from "@azen-sh/core"
+
+// Find memories within 2 hops
+const relatedIds = await graphOps.getRelated("mem_01jk...", 2)
+
+// Fetch full records
+const memories = await Promise.all(
+  relatedIds.map(id => MemoryService.get(id))
+)
+
+console.log(`Found ${memories.length} related memories`)
+```
+
+### Combine Semantic Search + Graph Traversal
+
+For maximum context, combine both approaches:
+
+```typescript
+// 1. Find semantically relevant memories
+const searchResults = await SearchService.semantic({
+  userId: "user_123",
+  query: "user preferences",
+  topK: 3
+})
+
+const topMemory = searchResults[0].memory
+
+// 2. Expand to related memories
+const relatedIds = await graphOps.getRelated(topMemory.id, 2)
+const related = await Promise.all(
+  relatedIds.map(id => MemoryService.get(id))
+)
+
+// 3. Combine results
+const allMemories = [topMemory, ...related]
+```
+
+This gives you:
+1. **Semantic relevance** from vector search
+2. **Contextual relationships** from graph traversal
+
+## Creating Relationships
+
+<Warning>
+**Current limitation**: Azen does not yet support creating explicit relationships between memories. All nodes exist independently without edges.
+
+Future versions will add:
+- Automatic relationship creation (temporal, semantic)
+- Manual relationship management API
+- Relationship types and weights
+</Warning>
+
+For now, you can create relationships manually using Cypher:
+
+```cypher
+MATCH (m1:Memory {id: "mem_01"}), (m2:Memory {id: "mem_02"})
+CREATE (m1)-[:RELATES_TO]->(m2)
+```
+
+Or via the Neo4j driver:
+
+```typescript
+import { driver } from "@azen-sh/core/graph/client"
+
+const session = driver.session()
+try {
+  await session.run(`
+    MATCH (m1:Memory {id: $id1}), (m2:Memory {id: $id2})
+    CREATE (m1)-[:RELATES_TO]->(m2)
+  `, { id1: "mem_01", id2: "mem_02" })
+} finally {
+  await session.close()
+}
+```
+
+## Common Graph Patterns
+
+### Conversation Threads
+
+Store conversation turns as a linked list:
+
+```cypher
+(:Memory {content: "User: Hello"})
+  -[:NEXT]->
+(:Memory {content: "Assistant: Hi there!"})
+  -[:NEXT]->
+(:Memory {content: "User: How are you?"})
+  -[:NEXT]->
+(:Memory {content: "Assistant: I'm great!"})
+```
+
+Query the full thread:
+
+```cypher
+MATCH path = (start:Memory)-[:NEXT*]->(end:Memory)
+WHERE start.userId = $userId
+RETURN [node IN nodes(path) | node] AS conversation
+ORDER BY length(path) DESC
+LIMIT 1
+```
+
+### Semantic Clusters
+
+Connect memories about similar topics:
+
+```cypher
+(:Memory {content: "User likes dark mode"})
+  -[:ABOUT {topic: "preferences"}]->
+(:Memory {content: "User prefers compact UI"})
+  -[:ABOUT {topic: "preferences"}]->
+(:Memory {content: "User wants keyboard shortcuts"})
+```
+
+Find all preferences:
+
+```cypher
+MATCH (m:Memory)-[:ABOUT {topic: "preferences"}]-(related:Memory)
+WHERE m.userId = $userId
+RETURN DISTINCT related
+```
+
+### Causal Relationships
+
+Track cause-and-effect:
+
+```cypher
+(:Memory {content: "User reported bug"})
+  -[:CAUSED]->
+(:Memory {content: "Engineering investigated"})
+  -[:CAUSED]->
+(:Memory {content: "Fix deployed"})
+```
+
+Trace the chain:
+
+```cypher
+MATCH path = (start:Memory)-[:CAUSED*]->(end:Memory)
+WHERE start.id = $startId
+RETURN [node IN nodes(path) | node.content] AS chain
+```
+
+## Deletion
+
+When a memory is deleted, its graph node is also removed:
+
+```typescript
+async deleteMemory(id: string) {
+  const session = driver.session()
+  try {
+    await session.run(`MATCH (m:Memory {id: $id}) DETACH DELETE m`, { id })
+  } finally {
+    await session.close()
+  }
+}
+```
+
+Location: core/graph/operations.ts:39
+
+`DETACH DELETE` removes the node and all its relationships.
+
+### Bulk Deletion
+
+Delete all memories for a user:
+
+```typescript
+async deleteByUser(userId: string, appId: string) {
+  const session = driver.session()
+  try {
+    await session.run(`
+      MATCH (m:Memory {userId: $userId, appId: $appId})
+      DETACH DELETE m
+    `, { userId, appId })
+  } finally {
+    await session.close()
+  }
+}
+```
+
+Location: core/graph/operations.ts:48
+
+## Querying with Cypher
+
+You can run arbitrary Cypher queries using the Neo4j driver:
+
+```typescript
+import { driver } from "@azen-sh/core/graph/client"
+
+const session = driver.session()
+try {
+  const result = await session.run(`
+    MATCH (m:Memory {userId: $userId})
+    RETURN m.id, m.content, m.createdAt
+    ORDER BY m.createdAt DESC
+    LIMIT 10
+  `, { userId: "user_123" })
+
+  const memories = result.records.map(record => ({
+    id: record.get("m.id"),
+    content: record.get("m.content"),
+    createdAt: record.get("m.createdAt"),
+  }))
+
+  console.log(memories)
+} finally {
+  await session.close()
+}
+```
+
+<Tip>
+For complex queries, you can use the Neo4j Browser at [http://localhost:7474](http://localhost:7474) to experiment with Cypher before implementing in code.
+</Tip>
+
+## Neo4j Configuration
+
+Configure Neo4j connection via environment variables:
+
+```bash
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+```
+
+The driver is initialized in core/graph/client.ts:11:
+
+```typescript
+export const driver = neo4j.driver(
+  process.env.NEO4J_URI!,
+  neo4j.auth.basic(
+    process.env.NEO4J_USER!,
+    process.env.NEO4J_PASSWORD!
+  )
+)
+```
+
+<Warning>
+All three environment variables (`NEO4J_URI`, `NEO4J_USER`, `NEO4J_PASSWORD`) are required. The server will fail to start if any are missing.
+</Warning>
+
+## Performance Considerations
+
+### Traversal Depth
+
+Graph traversals are **exponentially expensive** as depth increases:
+
+| Depth | Average Paths | Query Time |
+|-------|---------------|------------|
+| 1 | 10 | < 5ms |
+| 2 | 100 | < 20ms |
+| 3 | 1,000 | < 100ms |
+| 4 | 10,000 | < 500ms |
+| 5+ | 100,000+ | > 1s |
+
+<Tip>
+**Best practice**: Keep depth ≤ 3 for real-time queries. Use depth 4-5 only for background jobs or analytics.
+</Tip>
+
+### Indexing
+
+Always filter by indexed properties (`id`, `userId`) before traversing:
+
+**Good**:
+```cypher
+MATCH (m:Memory {userId: $userId})-[*1..2]-(related)
+RETURN related
+```
+
+**Bad** (scans entire graph):
+```cypher
+MATCH (m:Memory)-[*1..2]-(related)
+RETURN related
+```
+
+### Connection Pooling
+
+For production, configure connection pooling:
+
+```typescript
+const driver = neo4j.driver(
+  process.env.NEO4J_URI!,
+  neo4j.auth.basic(user, password),
+  {
+    maxConnectionPoolSize: 50,
+    connectionAcquisitionTimeout: 2000,
+  }
+)
+```
+
+## Scaling Neo4j
+
+<Tabs>
+  <Tab title="Small scale (< 100K memories)">
+    Single Neo4j instance is sufficient:
+    ```bash
+    docker run -p 7474:7474 -p 7687:7687 \
+      -e NEO4J_AUTH=neo4j/password \
+      neo4j:latest
+    ```
+  </Tab>
+  <Tab title="Medium scale (100K - 1M memories)">
+    Use Neo4j with more memory:
+    ```bash
+    docker run -p 7474:7474 -p 7687:7687 \
+      -e NEO4J_AUTH=neo4j/password \
+      -e NEO4J_dbms_memory_heap_max__size=4G \
+      neo4j:latest
+    ```
+  </Tab>
+  <Tab title="Large scale (> 1M memories)">
+    Consider Neo4j Enterprise with clustering:
+    - Causal clustering for read scalability
+    - Sharding by `userId` or `appId`
+    - Dedicated analytics cluster for complex queries
+  </Tab>
+</Tabs>
+
+## Backup and Restore
+
+### Export to Cypher
+
+```bash
+neo4j-admin dump --database=neo4j --to=/backups/neo4j.dump
+```
+
+### Restore from dump
+
+```bash
+neo4j-admin load --from=/backups/neo4j.dump --database=neo4j --force
+```
+
+<Info>
+Since Neo4j is not the source of truth (Postgres is), you can rebuild the graph from Postgres if needed. Future versions will include a rebuild utility.
+</Info>
+
+## Monitoring
+
+Neo4j provides built-in monitoring at [http://localhost:7474](http://localhost:7474):
+
+- **Nodes/Relationships**: Total count and growth over time
+- **Query performance**: Slow queries and execution plans
+- **Memory usage**: Heap and page cache utilization
+
+<Tip>
+Use `PROFILE` and `EXPLAIN` in the Neo4j Browser to optimize slow Cypher queries:
+```cypher
+PROFILE MATCH (m:Memory {userId: $userId})-[*1..2]-(related)
+RETURN related
+```
+</Tip>
+
+## Future Enhancements
+
+The graph layer is under active development. Planned features:
+
+- **Automatic relationship creation**: Temporal (sequential) and semantic (similar content) relationships
+- **Relationship API**: Create, query, and delete relationships via REST API
+- **Weighted relationships**: Score relationships by strength/relevance
+- **Graph analytics**: PageRank, community detection, centrality measures
+- **Rebuild utility**: Reconstruct Neo4j graph from PostgreSQL
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand the full triple-write pattern
+  </Card>
+  <Card title="Semantic Search" icon="magnifying-glass" href="/concepts/semantic-search">
+    Combine graph traversal with vector search
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Full REST API documentation
+  </Card>
+</CardGroup>

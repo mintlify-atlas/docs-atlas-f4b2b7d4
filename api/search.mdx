@@ -1,0 +1,221 @@
+---
+title: Search API
+description: Perform semantic search across memories using vector similarity
+---
+
+The Search API enables semantic retrieval of memories using vector embeddings. Query memories by meaning rather than exact keyword matches.
+
+## Semantic Search
+
+Search for memories semantically related to a query string. Results are ranked by cosine similarity score.
+
+<RequestExample>
+```bash cURL
+curl -X POST http://localhost:3000/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "query": "user communication style",
+    "topK": 5
+  }'
+```
+
+```typescript TypeScript
+const response = await fetch('http://localhost:3000/search', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    appId: 'my-chatbot',
+    query: 'user communication style',
+    topK: 5
+  })
+});
+const results = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.post(
+  'http://localhost:3000/search',
+  json={
+    'userId': 'user_123',
+    'appId': 'my-chatbot',
+    'query': 'user communication style',
+    'topK': 5
+  }
+)
+results = response.json()
+```
+</RequestExample>
+
+<ParamField body="query" type="string" required>
+  The search query. This will be embedded and compared against stored memory embeddings using cosine similarity.
+</ParamField>
+
+<ParamField body="userId" type="string" required>
+  User identifier to scope the search to a specific user's memories.
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application identifier for multi-tenant namespacing. Defaults to `"default"`.
+</ParamField>
+
+<ParamField body="topK" type="number" default={10}>
+  Maximum number of results to return. Defaults to 10.
+</ParamField>
+
+<ParamField body="filter" type="object">
+  Optional metadata filters to apply to the search results.
+  
+  <Expandable title="filter properties">
+    Key-value pairs to match against memory metadata. The exact behavior depends on your vector store implementation.
+  </Expandable>
+</ParamField>
+
+<ResponseExample>
+```json 200 OK
+[
+  {
+    "memory": {
+      "id": "mem_01jk...",
+      "userId": "user_123",
+      "appId": "my-chatbot",
+      "content": "The user prefers concise responses and dislikes bullet points.",
+      "metadata": { "source": "conversation", "turn": 42 },
+      "createdAt": "2026-02-28T10:00:00.000Z",
+      "updatedAt": "2026-02-28T10:00:00.000Z"
+    },
+    "score": 0.94
+  },
+  {
+    "memory": {
+      "id": "mem_02jk...",
+      "userId": "user_123",
+      "appId": "my-chatbot",
+      "content": "User mentioned they work in technical writing and appreciate clear documentation.",
+      "metadata": { "source": "conversation", "turn": 15 },
+      "createdAt": "2026-02-27T14:30:00.000Z",
+      "updatedAt": "2026-02-27T14:30:00.000Z"
+    },
+    "score": 0.87
+  }
+]
+```
+
+```json 200 OK (No results)
+[]
+```
+</ResponseExample>
+
+<ResponseField name="memory" type="object">
+  The memory object containing all stored information.
+  
+  <Expandable title="memory properties">
+    <ResponseField name="id" type="string">
+      UUID of the memory.
+    </ResponseField>
+    
+    <ResponseField name="userId" type="string">
+      User identifier.
+    </ResponseField>
+    
+    <ResponseField name="appId" type="string">
+      Application identifier.
+    </ResponseField>
+    
+    <ResponseField name="content" type="string">
+      The memory content.
+    </ResponseField>
+    
+    <ResponseField name="metadata" type="object">
+      Optional metadata attached to the memory.
+    </ResponseField>
+    
+    <ResponseField name="createdAt" type="date">
+      Timestamp when the memory was created.
+    </ResponseField>
+    
+    <ResponseField name="updatedAt" type="date">
+      Timestamp when the memory was last updated.
+    </ResponseField>
+    
+    <ResponseField name="expiresAt" type="date">
+      Optional expiration timestamp.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="score" type="number">
+  Cosine similarity score between 0 and 1, where 1 indicates perfect similarity. Higher scores indicate more relevant results.
+</ResponseField>
+
+---
+
+## How Semantic Search Works
+
+When you perform a semantic search:
+
+1. **Query Embedding**: Your query string is converted into a vector embedding using the configured embedding provider (Ollama, OpenAI, or custom).
+
+2. **Vector Search**: The query embedding is compared against all stored memory embeddings in your vector store (pgvector or Qdrant) using cosine similarity.
+
+3. **Result Retrieval**: The top K most similar memories are retrieved from the vector store, then their full details are fetched from PostgreSQL.
+
+4. **Ranking**: Results are sorted by similarity score in descending order.
+
+<Info>
+  Semantic search finds memories based on meaning and context, not just keyword matches. For example, searching for "user communication style" will return memories about preferences for concise responses, even if those exact words don't appear.
+</Info>
+
+---
+
+## Example Use Cases
+
+<CodeGroup>
+```typescript Conversational Context
+// Retrieve relevant context before generating a response
+const context = await fetch('http://localhost:3000/search', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    query: userMessage,
+    topK: 3
+  })
+}).then(r => r.json());
+
+// Use context in your LLM prompt
+const systemPrompt = `Relevant context:\n${context.map(r => r.memory.content).join('\n')}`;
+```
+
+```typescript Preference Matching
+// Find user preferences related to specific topics
+const preferences = await fetch('http://localhost:3000/search', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    appId: 'preferences',
+    query: 'notification settings and communication frequency',
+    topK: 5
+  })
+}).then(r => r.json());
+```
+
+```typescript Historical Facts
+// Retrieve facts from previous conversations
+const facts = await fetch('http://localhost:3000/search', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    query: 'user birthday and family members',
+    topK: 10,
+    filter: { type: 'personal_info' }
+  })
+}).then(r => r.json());
+```
+</CodeGroup>

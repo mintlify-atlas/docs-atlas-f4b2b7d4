@@ -1,0 +1,348 @@
+---
+title: TypeScript Types
+description: Type definitions for the Azen API
+---
+
+Azen is written in TypeScript and exports all types from the `@azen-sh/types` package. These types are used for request validation, response typing, and integration with TypeScript-based frameworks.
+
+## Memory Types
+
+### Memory
+
+The core memory object returned by the API.
+
+```typescript
+interface Memory {
+  id: string;              // UUID
+  userId: string;          // User identifier
+  appId: string;           // Application identifier (default: "default")
+  content: string;         // Memory content
+  metadata?: Record<string, unknown>;  // Optional metadata
+  createdAt: Date;         // Creation timestamp
+  updatedAt: Date;         // Last update timestamp
+  expiresAt?: Date;        // Optional expiration timestamp
+}
+```
+
+<ResponseField name="id" type="string">
+  Unique identifier (UUID) for the memory.
+</ResponseField>
+
+<ResponseField name="userId" type="string">
+  The user this memory belongs to. Used for scoping and multi-tenancy.
+</ResponseField>
+
+<ResponseField name="appId" type="string">
+  Application or context identifier. Allows multiple applications to store separate memories for the same user.
+</ResponseField>
+
+<ResponseField name="content" type="string">
+  The actual memory content that gets embedded and stored.
+</ResponseField>
+
+<ResponseField name="metadata" type="Record<string, unknown>">
+  Optional key-value metadata for storing additional context (tags, source, timestamps, etc.).
+</ResponseField>
+
+<ResponseField name="createdAt" type="Date">
+  ISO 8601 timestamp when the memory was created.
+</ResponseField>
+
+<ResponseField name="updatedAt" type="Date">
+  ISO 8601 timestamp when the memory was last updated.
+</ResponseField>
+
+<ResponseField name="expiresAt" type="Date">
+  Optional ISO 8601 timestamp when the memory should expire and be automatically deleted.
+</ResponseField>
+
+---
+
+## Input Types
+
+### AddMemoryInput
+
+Input type for creating a new memory.
+
+```typescript
+interface AddMemoryInput {
+  userId: string;          // Required: User identifier
+  appId?: string;          // Optional: defaults to "default"
+  content: string;         // Required: minimum 1 character
+  metadata?: Record<string, unknown>;  // Optional metadata
+  expiresAt?: Date;        // Optional expiration date
+}
+```
+
+<ParamField body="userId" type="string" required>
+  User identifier. Required for all memory operations.
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application identifier for namespacing.
+</ParamField>
+
+<ParamField body="content" type="string" required>
+  Memory content. Must be at least 1 character long.
+</ParamField>
+
+<ParamField body="metadata" type="Record<string, unknown>">
+  Arbitrary metadata to attach to the memory.
+</ParamField>
+
+<ParamField body="expiresAt" type="Date">
+  Optional expiration date for TTL support.
+</ParamField>
+
+### UpdateMemoryInput
+
+Input type for updating an existing memory.
+
+```typescript
+interface UpdateMemoryInput {
+  content?: string;        // Optional: new content (min 1 character)
+  metadata?: Record<string, unknown>;  // Optional: new metadata
+}
+```
+
+<ParamField body="content" type="string">
+  Updated memory content. If provided, the vector embedding will be regenerated.
+</ParamField>
+
+<ParamField body="metadata" type="Record<string, unknown>">
+  Updated metadata. Merges with or replaces existing metadata.
+</ParamField>
+
+<Info>
+  At least one field (`content` or `metadata`) must be provided when updating a memory.
+</Info>
+
+### SearchInput
+
+Input type for semantic search queries.
+
+```typescript
+interface SearchInput {
+  query: string;           // Required: search query (min 1 character)
+  userId: string;          // Required: user identifier
+  appId?: string;          // Optional: defaults to "default"
+  topK?: number;           // Optional: defaults to 10
+  filter?: Record<string, unknown>;  // Optional metadata filter
+}
+```
+
+<ParamField body="query" type="string" required>
+  The search query string. Will be embedded and compared against memory embeddings.
+</ParamField>
+
+<ParamField body="userId" type="string" required>
+  User identifier to scope the search.
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application identifier for namespacing.
+</ParamField>
+
+<ParamField body="topK" type="number" default={10}>
+  Maximum number of results to return.
+</ParamField>
+
+<ParamField body="filter" type="Record<string, unknown>">
+  Optional metadata filter to apply during search.
+</ParamField>
+
+---
+
+## Result Types
+
+### SearchResult
+
+Return type for search operations.
+
+```typescript
+interface SearchResult {
+  memory: Memory;          // The retrieved memory
+  score: number;           // Similarity score (0-1)
+}
+```
+
+<ResponseField name="memory" type="Memory">
+  The full memory object. See [Memory type](#memory) above.
+</ResponseField>
+
+<ResponseField name="score" type="number">
+  Cosine similarity score between 0 and 1. Higher scores indicate better matches.
+</ResponseField>
+
+---
+
+## Provider Interfaces
+
+These interfaces define the contracts for pluggable providers in Azen's architecture.
+
+### EmbeddingProvider
+
+Interface for embedding providers (Ollama, OpenAI, custom).
+
+```typescript
+interface EmbeddingProvider {
+  embed(text: string): Promise<number[]>;
+  embedBatch(texts: string[]): Promise<number[][]>;
+}
+```
+
+<ResponseField name="embed" type="(text: string) => Promise<number[]>">
+  Generate a vector embedding for a single text string.
+</ResponseField>
+
+<ResponseField name="embedBatch" type="(texts: string[]) => Promise<number[][]>">
+  Generate vector embeddings for multiple text strings in a single batch.
+</ResponseField>
+
+### VectorStore
+
+Interface for vector database implementations (pgvector, Qdrant).
+
+```typescript
+interface VectorStore {
+  upsert(id: string, vector: number[]): Promise<void>;
+  search(vector: number[], topK: number): Promise<VectorSearchResult[]>;
+  delete(id: string): Promise<void>;
+  deleteByUser(userId: string, appId: string): Promise<void>;
+}
+```
+
+<ResponseField name="upsert" type="(id: string, vector: number[]) => Promise<void>">
+  Insert or update a vector embedding.
+</ResponseField>
+
+<ResponseField name="search" type="(vector: number[], topK: number) => Promise<VectorSearchResult[]>">
+  Search for similar vectors using cosine similarity.
+</ResponseField>
+
+<ResponseField name="delete" type="(id: string) => Promise<void>">
+  Delete a specific vector by ID.
+</ResponseField>
+
+<ResponseField name="deleteByUser" type="(userId: string, appId: string) => Promise<void>">
+  Delete all vectors for a specific user and app.
+</ResponseField>
+
+### VectorSearchResult
+
+Intermediate result type from vector store searches.
+
+```typescript
+interface VectorSearchResult {
+  id: string;              // Memory ID
+  score: number;           // Similarity score
+}
+```
+
+### GraphStore
+
+Interface for graph database implementations (Neo4j).
+
+```typescript
+interface GraphStore {
+  addMemory(memory: Memory): Promise<void>;
+  getRelated(memoryId: string, depth?: number): Promise<string[]>;
+  deleteMemory(id: string): Promise<void>;
+  deleteByUser(userId: string, appId: string): Promise<void>;
+}
+```
+
+<ResponseField name="addMemory" type="(memory: Memory) => Promise<void>">
+  Add a memory node to the graph.
+</ResponseField>
+
+<ResponseField name="getRelated" type="(memoryId: string, depth?: number) => Promise<string[]>">
+  Get related memory IDs by traversing the graph up to a specified depth.
+</ResponseField>
+
+<ResponseField name="deleteMemory" type="(id: string) => Promise<void>">
+  Delete a memory node from the graph.
+</ResponseField>
+
+<ResponseField name="deleteByUser" type="(userId: string, appId: string) => Promise<void>">
+  Delete all memory nodes for a specific user and app.
+</ResponseField>
+
+### LLMProvider
+
+Interface for LLM providers (used for graph relationship extraction).
+
+```typescript
+interface LLMProvider {
+  complete(prompt: string, system?: string): Promise<string>;
+}
+```
+
+<ResponseField name="complete" type="(prompt: string, system?: string) => Promise<string>">
+  Generate a text completion given a prompt and optional system message.
+</ResponseField>
+
+---
+
+## Configuration Types
+
+### VectorStoreType
+
+```typescript
+type VectorStoreType = "pgvector" | "qdrant" | "pinecone" | "weaviate" | "chroma";
+```
+
+Supported vector store implementations. Set via `VECTOR_STORE` environment variable.
+
+### EmbeddingProviderType
+
+```typescript
+type EmbeddingProviderType = "ollama" | "openai" | "custom";
+```
+
+Supported embedding providers. Set via `EMBEDDING_PROVIDER` environment variable.
+
+### LLMProviderType
+
+```typescript
+type LLMProviderType = "ollama" | "openai" | "custom";
+```
+
+Supported LLM providers. Set via `LLM_PROVIDER` environment variable.
+
+---
+
+## Using Types in Your Project
+
+Install the types package:
+
+```bash
+bun add @azen-sh/types
+```
+
+Import and use types:
+
+```typescript
+import type { Memory, AddMemoryInput, SearchResult } from '@azen-sh/types';
+
+// Type-safe memory creation
+const input: AddMemoryInput = {
+  userId: 'user_123',
+  appId: 'my-app',
+  content: 'User prefers dark mode',
+  metadata: { category: 'preferences' }
+};
+
+// Type-safe API response
+const response = await fetch('http://localhost:3000/memories', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(input)
+});
+
+const memory: Memory = await response.json();
+```
+
+<Note>
+  All types are validated at runtime using [Zod](https://zod.dev) schemas. The API will return validation errors if requests don't match the expected schema.
+</Note>

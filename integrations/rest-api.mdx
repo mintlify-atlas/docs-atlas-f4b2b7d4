@@ -1,0 +1,552 @@
+---
+title: REST API
+description: Complete HTTP API reference for Azen memory infrastructure
+---
+
+The Azen REST API provides a complete HTTP interface for managing memories. All endpoints return JSON and follow RESTful conventions.
+
+## Base URL
+
+```
+http://localhost:3000
+```
+
+## Authentication
+
+Currently, the API does not require authentication. For production deployments, implement authentication middleware in your Hono server.
+
+---
+
+## Endpoints
+
+### Add Memory
+
+Create a new memory entry with automatic embedding and graph node creation.
+
+```http
+POST /memories
+```
+
+<ParamField body="userId" type="string" required>
+  Unique identifier for the user
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application namespace for multi-tenant use cases
+</ParamField>
+
+<ParamField body="content" type="string" required>
+  The memory content to store (minimum 1 character)
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  Optional key-value metadata attached to the memory
+</ParamField>
+
+<ParamField body="expiresAt" type="date">
+  Optional expiration timestamp for automatic cleanup
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST http://localhost:3000/memories \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "content": "The user prefers concise responses and dislikes bullet points.",
+    "metadata": { "source": "conversation", "turn": 42 }
+  }'
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/memories', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    appId: 'my-chatbot',
+    content: 'The user prefers concise responses and dislikes bullet points.',
+    metadata: { source: 'conversation', turn: 42 }
+  })
+});
+
+const memory = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.post(
+    'http://localhost:3000/memories',
+    json={
+        'userId': 'user_123',
+        'appId': 'my-chatbot',
+        'content': 'The user prefers concise responses and dislikes bullet points.',
+        'metadata': { 'source': 'conversation', 'turn': 42 }
+    }
+)
+
+memory = response.json()
+```
+
+</CodeGroup>
+
+<ResponseField name="id" type="string">
+  Unique UUID identifier for the memory
+</ResponseField>
+
+<ResponseField name="userId" type="string">
+  User identifier
+</ResponseField>
+
+<ResponseField name="appId" type="string">
+  Application identifier
+</ResponseField>
+
+<ResponseField name="content" type="string">
+  The stored memory content
+</ResponseField>
+
+<ResponseField name="metadata" type="object">
+  Associated metadata
+</ResponseField>
+
+<ResponseField name="createdAt" type="string">
+  ISO 8601 timestamp of creation
+</ResponseField>
+
+<ResponseField name="updatedAt" type="string">
+  ISO 8601 timestamp of last update
+</ResponseField>
+
+```json Response Example
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "The user prefers concise responses and dislikes bullet points.",
+  "metadata": { "source": "conversation", "turn": 42 },
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-02-28T10:00:00.000Z"
+}
+```
+
+---
+
+### List Memories
+
+Retrieve all memories for a specific user and application.
+
+```http
+GET /memories?userId=user_123&appId=my-chatbot
+```
+
+<ParamField query="userId" type="string" required>
+  Filter memories by user ID
+</ParamField>
+
+<ParamField query="appId" type="string" default="default">
+  Filter memories by application ID
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:3000/memories?userId=user_123&appId=my-chatbot"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  'http://localhost:3000/memories?userId=user_123&appId=my-chatbot'
+);
+const memories = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.get(
+    'http://localhost:3000/memories',
+    params={'userId': 'user_123', 'appId': 'my-chatbot'}
+)
+memories = response.json()
+```
+
+</CodeGroup>
+
+```json Response Example
+[
+  {
+    "id": "mem_01jk...",
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "content": "The user prefers concise responses.",
+    "metadata": {},
+    "createdAt": "2026-02-28T10:00:00.000Z",
+    "updatedAt": "2026-02-28T10:00:00.000Z"
+  }
+]
+```
+
+---
+
+### Get Memory by ID
+
+Retrieve a specific memory by its unique identifier.
+
+```http
+GET /memories/:id
+```
+
+<ParamField path="id" type="string" required>
+  Memory UUID
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl "http://localhost:3000/memories/mem_01jk..."
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...');
+const memory = await response.json();
+```
+
+</CodeGroup>
+
+```json Response Example
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "The user prefers concise responses.",
+  "metadata": {},
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-02-28T10:00:00.000Z"
+}
+```
+
+---
+
+### Update Memory
+
+Update the content or metadata of an existing memory.
+
+```http
+PATCH /memories/:id
+```
+
+<ParamField path="id" type="string" required>
+  Memory UUID to update
+</ParamField>
+
+<ParamField body="content" type="string">
+  New content (minimum 1 character if provided)
+</ParamField>
+
+<ParamField body="metadata" type="object">
+  New metadata object (replaces existing metadata)
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X PATCH http://localhost:3000/memories/mem_01jk... \
+  -H "Content-Type: application/json" \
+  -d '{
+    "content": "Updated: The user prefers detailed explanations."
+  }'
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...', {
+  method: 'PATCH',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    content: 'Updated: The user prefers detailed explanations.'
+  })
+});
+
+const updated = await response.json();
+```
+
+</CodeGroup>
+
+```json Response Example
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "Updated: The user prefers detailed explanations.",
+  "metadata": {},
+  "createdAt": "2026-02-28T10:00:00.000Z",
+  "updatedAt": "2026-03-05T14:30:00.000Z"
+}
+```
+
+---
+
+### Delete Memory
+
+Delete a specific memory by its ID.
+
+```http
+DELETE /memories/:id
+```
+
+<ParamField path="id" type="string" required>
+  Memory UUID to delete
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X DELETE http://localhost:3000/memories/mem_01jk...
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/memories/mem_01jk...', {
+  method: 'DELETE'
+});
+
+const result = await response.json();
+```
+
+</CodeGroup>
+
+```json Response Example
+{
+  "success": true
+}
+```
+
+---
+
+### Delete All User Memories
+
+Delete all memories for a specific user and application.
+
+```http
+DELETE /memories?userId=user_123&appId=my-chatbot
+```
+
+<ParamField query="userId" type="string" required>
+  User ID to delete memories for
+</ParamField>
+
+<ParamField query="appId" type="string" default="default">
+  Application ID scope
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X DELETE "http://localhost:3000/memories?userId=user_123&appId=my-chatbot"
+```
+
+```javascript JavaScript
+const response = await fetch(
+  'http://localhost:3000/memories?userId=user_123&appId=my-chatbot',
+  { method: 'DELETE' }
+);
+
+const result = await response.json();
+```
+
+</CodeGroup>
+
+```json Response Example
+{
+  "success": true
+}
+```
+
+---
+
+### Semantic Search
+
+Search memories using vector similarity based on semantic meaning.
+
+```http
+POST /search
+```
+
+<ParamField body="query" type="string" required>
+  Natural language query (minimum 1 character)
+</ParamField>
+
+<ParamField body="userId" type="string" required>
+  User ID to search within
+</ParamField>
+
+<ParamField body="appId" type="string" default="default">
+  Application ID scope
+</ParamField>
+
+<ParamField body="topK" type="number" default={10}>
+  Number of results to return
+</ParamField>
+
+<ParamField body="filter" type="object">
+  Optional metadata filter conditions
+</ParamField>
+
+<CodeGroup>
+
+```bash cURL
+curl -X POST http://localhost:3000/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "query": "user communication preferences",
+    "topK": 5
+  }'
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/search', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    userId: 'user_123',
+    appId: 'my-chatbot',
+    query: 'user communication preferences',
+    topK: 5
+  })
+});
+
+const results = await response.json();
+```
+
+```python Python
+import requests
+
+response = requests.post(
+    'http://localhost:3000/search',
+    json={
+        'userId': 'user_123',
+        'appId': 'my-chatbot',
+        'query': 'user communication preferences',
+        'topK': 5
+    }
+)
+
+results = response.json()
+```
+
+</CodeGroup>
+
+<ResponseField name="memory" type="object">
+  Full memory object matching the query
+</ResponseField>
+
+<ResponseField name="score" type="number">
+  Similarity score between 0 and 1 (higher is more similar)
+</ResponseField>
+
+```json Response Example
+[
+  {
+    "memory": {
+      "id": "mem_01jk...",
+      "userId": "user_123",
+      "appId": "my-chatbot",
+      "content": "The user prefers concise responses and dislikes bullet points.",
+      "metadata": { "source": "conversation" },
+      "createdAt": "2026-02-28T10:00:00.000Z",
+      "updatedAt": "2026-02-28T10:00:00.000Z"
+    },
+    "score": 0.94
+  },
+  {
+    "memory": {
+      "id": "mem_02jk...",
+      "userId": "user_123",
+      "appId": "my-chatbot",
+      "content": "User appreciates direct communication without fluff.",
+      "metadata": {},
+      "createdAt": "2026-02-27T09:00:00.000Z",
+      "updatedAt": "2026-02-27T09:00:00.000Z"
+    },
+    "score": 0.87
+  }
+]
+```
+
+---
+
+### Health Check
+
+Verify API availability and get version information.
+
+```http
+GET /health
+```
+
+<CodeGroup>
+
+```bash cURL
+curl http://localhost:3000/health
+```
+
+```javascript JavaScript
+const response = await fetch('http://localhost:3000/health');
+const health = await response.json();
+```
+
+</CodeGroup>
+
+```json Response Example
+{
+  "status": "ok",
+  "timestamp": "2026-03-05T14:30:00.000Z",
+  "version": "0.1.0"
+}
+```
+
+---
+
+## Error Responses
+
+All endpoints return standard HTTP status codes:
+
+- `200` - Success
+- `201` - Created (for POST /memories)
+- `400` - Bad Request (missing required fields or validation errors)
+- `404` - Not Found (memory ID does not exist)
+- `500` - Internal Server Error
+
+```json Error Example
+{
+  "error": "userId required"
+}
+```
+
+---
+
+## Rate Limiting
+
+No rate limiting is enforced by default. For production deployments, consider adding rate limiting middleware to your Hono server.
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="MCP Server" icon="plug" href="/integrations/mcp-server">
+    Use Azen with Claude Desktop and other MCP clients
+  </Card>
+  <Card title="Vercel AI SDK" icon="bolt" href="/integrations/vercel-ai">
+    Integrate with Vercel AI for seamless chatbot memory
+  </Card>
+  <Card title="LangChain" icon="link" href="/integrations/langchain">
+    Use Azen as a LangChain memory store
+  </Card>
+  <Card title="Self-Hosting" icon="server" href="/deployment/docker">
+    Deploy Azen in production
+  </Card>
+</CardGroup>

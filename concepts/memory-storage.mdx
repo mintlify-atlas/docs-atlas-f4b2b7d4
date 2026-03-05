@@ -1,0 +1,444 @@
+---
+title: Memory Storage
+description: PostgreSQL schema, indexing, and memory lifecycle
+---
+
+Azen uses **PostgreSQL** as the source of truth for all memories. This page covers the database schema, indexing strategy, and how memories are stored and retrieved.
+
+## Database Schema
+
+The core `memories` table stores all memory data:
+
+```sql
+CREATE TABLE memories (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id TEXT NOT NULL,
+  app_id TEXT NOT NULL DEFAULT 'default',
+  content TEXT NOT NULL,
+  embedding VECTOR(1536),
+  metadata JSONB,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  expires_at TIMESTAMP
+);
+```
+
+Defined in core/db/schema.ts:4 using Drizzle ORM:
+
+```typescript
+export const memories = pgTable("memories", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id").notNull(),
+  appId: text("app_id").notNull().default("default"),
+  content: text("content").notNull(),
+  embedding: vector("embedding", { dimensions: 1536 }),
+  metadata: jsonb("metadata"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at"),
+})
+```
+
+### Field Descriptions
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | UUID | Unique identifier, auto-generated |
+| `user_id` | TEXT | User identifier for multi-tenant isolation |
+| `app_id` | TEXT | Application identifier for further namespacing (default: "default") |
+| `content` | TEXT | The actual memory content (stored as plain text) |
+| `embedding` | VECTOR(1536) | Vector representation of content for semantic search |
+| `metadata` | JSONB | Arbitrary JSON metadata (tags, source, timestamps, etc.) |
+| `created_at` | TIMESTAMP | When the memory was first created |
+| `updated_at` | TIMESTAMP | Last modification timestamp |
+| `expires_at` | TIMESTAMP | Optional TTL for automatic expiry |
+
+## Indexes
+
+Azen creates three composite indexes to optimize common queries:
+
+```typescript
+{
+  userIdIdx: index("memories_user_id_idx").on(t.userId),
+  appIdIdx: index("memories_app_id_idx").on(t.appId),
+  userAppIdx: index("memories_user_app_idx").on(t.userId, t.appId),
+}
+```
+
+These indexes make the following queries fast:
+
+<CardGroup cols={2}>
+  <Card title="Single user query" icon="user">
+    ```sql
+    SELECT * FROM memories
+    WHERE user_id = 'user_123'
+    ```
+    Uses `memories_user_id_idx`
+  </Card>
+  <Card title="User + app query" icon="users">
+    ```sql
+    SELECT * FROM memories
+    WHERE user_id = 'user_123'
+    AND app_id = 'chatbot'
+    ```
+    Uses `memories_user_app_idx`
+  </Card>
+</CardGroup>
+
+<Tip>
+The composite index `(user_id, app_id)` is critical for multi-tenant applications where each user may have memories across multiple apps.
+</Tip>
+
+## Memory Lifecycle
+
+### Creating a Memory
+
+When a memory is created via `POST /memories`, the flow is:
+
+<Steps>
+
+### Insert into PostgreSQL
+
+```typescript
+const [row] = await db.insert(memories).values({
+  userId: input.userId,
+  appId: input.appId ?? "default",
+  content: input.content,
+  metadata: input.metadata,
+  expiresAt: input.expiresAt,
+}).returning()
+```
+
+The database automatically:
+- Generates a UUID for `id`
+- Sets `created_at` and `updated_at` to current timestamp
+- Defaults `app_id` to "default" if not provided
+
+### Generate embedding
+
+The content is embedded using your configured provider:
+
+```typescript
+const vector = await embeddingProvider.embed(input.content)
+```
+
+For Ollama (core/embed/ollama.ts:7):
+```typescript
+const res = await fetch(`${this.baseUrl}/api/embeddings`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ model: this.model, prompt: text })
+})
+const data = await res.json() as { embedding: number[] }
+return data.embedding
+```
+
+For OpenAI (core/embed/openai.ts:15):
+```typescript
+const res = await this.client.embeddings.create({
+  model: this.model,
+  input: text
+})
+return res.data[0]!.embedding
+```
+
+### Store in vector store
+
+The embedding is stored in your configured vector store:
+
+```typescript
+await vectorStore.upsert(row.id, vector)
+```
+
+**pgvector implementation** (core/vectors/providers/pgvector.ts:6):
+```typescript
+await db.execute(sql`
+  UPDATE memories
+  SET embedding = ${JSON.stringify(vector)}::vector
+  WHERE id = ${id}
+`)
+```
+
+**Qdrant implementation** (core/vectors/providers/qdrant.ts:25):
+```typescript
+await this.client.upsert(COLLECTION, {
+  points: [{ id, vector }]
+})
+```
+
+### Create Neo4j node
+
+Finally, a graph node is created:
+
+```typescript
+await graphOps.addMemory(memory)
+```
+
+See core/graph/operations.ts:5 for implementation.
+
+</Steps>
+
+Full code reference: core/memories/service.ts:23
+
+### Retrieving a Memory
+
+Direct retrieval by ID is a simple SQL query:
+
+```typescript
+async get(id: string): Promise<Memory | null> {
+  const [row] = await db.select().from(memories).where(eq(memories.id, id))
+  return row ? toMemory(row) : null
+}
+```
+
+Location: core/memories/service.ts:42
+
+### Listing Memories
+
+List all memories for a user + app combination:
+
+```typescript
+async list(userId: string, appId = "default"): Promise<Memory[]> {
+  const rows = await db.select().from(memories).where(
+    and(eq(memories.userId, userId), eq(memories.appId, appId))
+  )
+  return rows.map(toMemory)
+}
+```
+
+Location: core/memories/service.ts:47
+
+This query uses the `memories_user_app_idx` index for fast retrieval.
+
+### Updating a Memory
+
+Updates modify the Postgres record and re-embed if content changes:
+
+```typescript
+async update(id: string, input: UpdateMemoryInput): Promise<Memory | null> {
+  const [row] = await db.update(memories)
+    .set({
+      ...(input.content && { content: input.content }),
+      ...(input.metadata && { metadata: input.metadata }),
+      updatedAt: new Date(),
+    })
+    .where(eq(memories.id, id))
+    .returning()
+
+  if (!row) return null
+
+  if (input.content) {
+    const vector = await embeddingProvider.embed(input.content)
+    await vectorStore.upsert(row.id, vector)
+  }
+
+  return toMemory(row)
+}
+```
+
+Location: core/memories/service.ts:54
+
+<Warning>
+Updating only metadata does **not** trigger re-embedding. Only content changes regenerate the embedding vector.
+</Warning>
+
+### Deleting a Memory
+
+Deletion removes the memory from all three stores:
+
+```typescript
+async delete(id: string): Promise<void> {
+  await db.delete(memories).where(eq(memories.id, id))
+  await vectorStore.delete(id)
+  await graphOps.deleteMemory(id)
+}
+```
+
+Location: core/memories/service.ts:74
+
+### Bulk Deletion
+
+Delete all memories for a user + app:
+
+```typescript
+async deleteByUser(userId: string, appId = "default"): Promise<void> {
+  await db.delete(memories).where(
+    and(eq(memories.userId, userId), eq(memories.appId, appId))
+  )
+  await vectorStore.deleteByUser(userId, appId)
+  await graphOps.deleteByUser(userId, appId)
+}
+```
+
+Location: core/memories/service.ts:80
+
+## Using Metadata
+
+The `metadata` field is a JSONB column that accepts any valid JSON:
+
+```json
+{
+  "userId": "user_123",
+  "appId": "chatbot",
+  "content": "User prefers dark mode",
+  "metadata": {
+    "source": "settings",
+    "category": "preferences",
+    "tags": ["ui", "theme"],
+    "confidence": 0.95,
+    "detectedAt": "2026-03-05T10:00:00Z"
+  }
+}
+```
+
+<Tip>
+Use metadata for filtering, categorization, and auditing. While Azen doesn't currently support querying by metadata fields, you can add custom Drizzle queries in your own code.
+</Tip>
+
+## TTL and Expiry
+
+Set an expiration timestamp to automatically expire memories:
+
+```typescript
+await MemoryService.add({
+  userId: "user_123",
+  appId: "session",
+  content: "Temporary session data",
+  expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000) // 24 hours
+})
+```
+
+<Warning>
+**Important**: Azen does not currently include an automatic cleanup job. Expired memories remain in the database until explicitly deleted. You must implement your own cron job or background task to clean up expired memories.
+</Warning>
+
+Example cleanup query:
+```sql
+DELETE FROM memories WHERE expires_at < NOW();
+```
+
+## Multi-Tenancy
+
+Azen supports multi-tenant applications through the `userId` and `appId` fields:
+
+<Tabs>
+  <Tab title="Single app, many users">
+    Use the default `appId`:
+    ```typescript
+    await MemoryService.add({
+      userId: "alice",
+      content: "Alice's memory"
+    })
+    
+    await MemoryService.add({
+      userId: "bob",
+      content: "Bob's memory"
+    })
+    ```
+    
+    Memories are isolated by `userId` automatically.
+  </Tab>
+  <Tab title="Multiple apps per user">
+    Use different `appId` values:
+    ```typescript
+    await MemoryService.add({
+      userId: "alice",
+      appId: "chatbot",
+      content: "Chatbot memory"
+    })
+    
+    await MemoryService.add({
+      userId: "alice",
+      appId: "email-assistant",
+      content: "Email assistant memory"
+    })
+    ```
+    
+    This allows Alice to have separate memory contexts for different applications.
+  </Tab>
+  <Tab title="Organization-wide isolation">
+    Use `userId` as an organization ID:
+    ```typescript
+    await MemoryService.add({
+      userId: "org_acme",
+      appId: "knowledge-base",
+      content: "Company-wide knowledge"
+    })
+    ```
+    
+    All users in the organization query with `userId: "org_acme"`.
+  </Tab>
+</Tabs>
+
+## Database Migrations
+
+Azen uses Drizzle ORM for migrations. To create a new migration:
+
+```bash
+bun run --filter ./core db:generate
+```
+
+To apply migrations:
+
+```bash
+bun run --filter ./core db:migrate
+```
+
+Migrations are automatically run on server startup (server/src/index.ts:9):
+```typescript
+await runMigrations()
+await initGraph()
+```
+
+## Backup and Recovery
+
+Since PostgreSQL is the source of truth, back it up regularly:
+
+```bash
+# Backup
+pg_dump -h localhost -U postgres azen_dev > backup.sql
+
+# Restore
+psql -h localhost -U postgres azen_dev < backup.sql
+```
+
+<Info>
+After restoring from backup, you must rebuild the vector store and Neo4j graph. Future versions will include utilities for this.
+</Info>
+
+## Performance Tuning
+
+### Connection Pooling
+
+For production, configure connection pooling in `DATABASE_URL`:
+
+```bash
+DATABASE_URL=postgresql://user:pass@host:5432/db?pool_timeout=10&max_connections=20
+```
+
+### Vacuum and Analyze
+
+Regularly vacuum the memories table to maintain performance:
+
+```sql
+VACUUM ANALYZE memories;
+```
+
+### Index Maintenance
+
+Monitor index usage and rebuild if necessary:
+
+```sql
+REINDEX TABLE memories;
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Semantic Search" icon="magnifying-glass" href="/concepts/semantic-search">
+    Learn how embeddings enable intelligent retrieval
+  </Card>
+  <Card title="Graph Traversal" icon="circle-nodes" href="/concepts/graph-traversal">
+    Navigate memory relationships with Neo4j
+  </Card>
+</CardGroup>

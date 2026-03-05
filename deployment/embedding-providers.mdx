@@ -1,0 +1,437 @@
+---
+title: Embedding Providers
+description: Configure embedding providers for semantic memory search
+---
+
+Azen uses embedding models to convert memory content into vector representations for semantic search. This guide covers all supported embedding providers and their configuration.
+
+## Overview
+
+Embeddings are numerical representations of text that capture semantic meaning. Azen supports three provider types:
+
+- **Ollama** - Fully local, privacy-focused embeddings
+- **OpenAI** - Cloud-based, high-quality embeddings
+- **Custom** - Any OpenAI-compatible endpoint
+
+## Provider Selection
+
+Set your embedding provider in `.env`:
+
+```env
+EMBEDDING_PROVIDER=ollama
+```
+
+**Implementation:** The provider factory is in `core/embed/index.ts:5-18`
+
+## Ollama Provider
+
+Ollama enables fully local, private embedding generation with no external API calls.
+
+### Configuration
+
+```env
+EMBEDDING_PROVIDER=ollama
+EMBEDDING_BASE_URL=http://localhost:11434
+EMBEDDING_MODEL=nomic-embed-text
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `EMBEDDING_BASE_URL` | Ollama server URL | `http://localhost:11434` |
+| `EMBEDDING_MODEL` | Model identifier | `nomic-embed-text` |
+
+**Implementation:** `core/embed/ollama.ts:3-19`
+
+### Installation
+
+<Steps>
+
+### Install Ollama
+
+Download and install Ollama from [ollama.ai](https://ollama.ai):
+
+<CodeGroup>
+
+```bash macOS
+curl -fsSL https://ollama.ai/install.sh | sh
+```
+
+```bash Linux
+curl -fsSL https://ollama.ai/install.sh | sh
+```
+
+```bash Windows
+# Download installer from ollama.ai
+winget install Ollama.Ollama
+```
+
+</CodeGroup>
+
+### Pull embedding model
+
+```bash
+ollama pull nomic-embed-text
+```
+
+### Verify installation
+
+```bash
+curl http://localhost:11434/api/embeddings -d '{
+  "model": "nomic-embed-text",
+  "prompt": "Hello world"
+}'
+```
+
+</Steps>
+
+### Recommended Models
+
+| Model | Dimensions | Size | Use Case |
+|-------|-----------|------|----------|
+| `nomic-embed-text` | 768 | 274 MB | General purpose (default) |
+| `mxbai-embed-large` | 1024 | 669 MB | Higher quality |
+| `all-minilm` | 384 | 46 MB | Lightweight, fast |
+
+### Pull a different model
+
+```bash
+ollama pull mxbai-embed-large
+```
+
+Then update `.env`:
+
+```env
+EMBEDDING_MODEL=mxbai-embed-large
+```
+
+### Pros and Cons
+
+<CardGroup cols={2}>
+  <Card title="Advantages" icon="check">
+    - Fully private (no data leaves your infrastructure)
+    - No API costs
+    - No rate limits
+    - Works offline
+    - Low latency
+  </Card>
+  <Card title="Disadvantages" icon="xmark">
+    - Requires local compute resources
+    - Lower quality than OpenAI models
+    - Smaller model selection
+    - Need to manage updates
+  </Card>
+</CardGroup>
+
+## OpenAI Provider
+
+OpenAI provides state-of-the-art embedding models via their API.
+
+### Configuration
+
+```env
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-proj-...
+EMBEDDING_MODEL=text-embedding-3-small
+```
+
+| Variable | Description | Required |
+|----------|-------------|----------|
+| `OPENAI_API_KEY` | OpenAI API key | **Yes** |
+| `EMBEDDING_MODEL` | Model identifier | No (defaults to `text-embedding-3-small`) |
+
+**Implementation:** `core/embed/openai.ts:4-29`
+
+<Warning>
+The `OPENAI_API_KEY` is required when using the OpenAI provider. Azen will throw an error at startup if it's missing (`core/embed/index.ts:11-13`).
+</Warning>
+
+### Get an API Key
+
+<Steps>
+
+### Create OpenAI account
+
+Visit [platform.openai.com](https://platform.openai.com) and sign up.
+
+### Generate API key
+
+Navigate to API Keys section and create a new key.
+
+### Add to environment
+
+```env
+OPENAI_API_KEY=sk-proj-your-key-here
+```
+
+### Set usage limits
+
+Configure usage limits in your OpenAI dashboard to prevent unexpected costs.
+
+</Steps>
+
+### Available Models
+
+| Model | Dimensions | Cost (per 1M tokens) | Use Case |
+|-------|-----------|---------------------|----------|
+| `text-embedding-3-small` | 1536 | $0.02 | Default, good balance |
+| `text-embedding-3-large` | 3072 | $0.13 | Highest quality |
+| `text-embedding-ada-002` | 1536 | $0.10 | Legacy (still supported) |
+
+**Default model:** `text-embedding-3-small` (`core/embed/openai.ts:6`)
+
+### Batch Processing
+
+The OpenAI provider supports efficient batch embedding:
+
+```typescript
+// Processes multiple texts in a single API call
+await embedBatch(["text1", "text2", "text3"])
+```
+
+**Implementation:** `core/embed/openai.ts:23-28`
+
+### Pros and Cons
+
+<CardGroup cols={2}>
+  <Card title="Advantages" icon="check">
+    - Highest quality embeddings
+    - No infrastructure required
+    - Automatic updates
+    - Reliable availability
+    - Batch processing support
+  </Card>
+  <Card title="Disadvantages" icon="xmark">
+    - API costs (pay per token)
+    - Data sent to external service
+    - Rate limits apply
+    - Requires internet connection
+    - Potential latency
+  </Card>
+</CardGroup>
+
+## Custom Provider
+
+Use any OpenAI-compatible embedding endpoint, including:
+
+- Azure OpenAI Service
+- Self-hosted OpenAI-compatible models
+- Third-party embedding services
+
+### Configuration
+
+```env
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-endpoint.com/v1
+OPENAI_API_KEY=your-api-key
+EMBEDDING_MODEL=your-model-name
+```
+
+| Variable | Description | Required |
+|----------|-------------|----------|
+| `EMBEDDING_BASE_URL` | Custom API base URL | **Yes** |
+| `OPENAI_API_KEY` | API key for auth | **Yes** |
+| `EMBEDDING_MODEL` | Model identifier | **Yes** |
+
+**Implementation:** The custom provider uses the OpenAI client with a custom `baseURL` (`core/embed/openai.ts:11`).
+
+### Azure OpenAI Example
+
+```env
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-resource.openai.azure.com/openai/deployments
+OPENAI_API_KEY=your-azure-api-key
+EMBEDDING_MODEL=your-deployment-name
+```
+
+<Note>
+Azure OpenAI uses deployment names instead of model names. Use your deployment identifier for `EMBEDDING_MODEL`.
+</Note>
+
+### LocalAI Example
+
+For self-hosted LocalAI:
+
+```env
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=http://localai:8080/v1
+OPENAI_API_KEY=not-used
+EMBEDDING_MODEL=bert-base-uncased
+```
+
+## Implementation Details
+
+### Provider Interface
+
+All providers implement the `EmbeddingProvider` interface:
+
+```typescript
+interface EmbeddingProvider {
+  embed(text: string): Promise<number[]>
+  embedBatch(texts: string[]): Promise<number[][]>
+}
+```
+
+### Provider Factory
+
+Providers are instantiated via factory pattern in `core/embed/index.ts:5-18`:
+
+```typescript
+function createProvider(): EmbeddingProvider {
+  const provider = process.env.EMBEDDING_PROVIDER ?? "ollama";
+  switch (provider) {
+    case "ollama": return new OllamaEmbedding()
+    case "openai":
+    case "custom":
+      if(provider === "openai" && !process.env.OPENAI_API_KEY) {
+        throw new Error("OPENAI_API_KEY required when EMBEDDING_PROVIDER=openai")
+      }
+      return new OpenAIEmbedding()
+    default:
+      throw new Error(`Unknown embedding provider: ${provider}`)
+  }
+}
+```
+
+## Choosing a Provider
+
+### Decision Matrix
+
+<Steps>
+
+### For development and testing
+
+Use **Ollama** for:
+- Fast local iteration
+- No API costs
+- Privacy during development
+
+### For production (privacy-focused)
+
+Use **Ollama** for:
+- Sensitive data that can't leave infrastructure
+- High-volume use cases where API costs matter
+- Environments with no internet access
+
+### For production (quality-focused)
+
+Use **OpenAI** for:
+- Best semantic search quality
+- Low-to-medium volume
+- When API costs are acceptable
+
+### For enterprise deployments
+
+Use **Custom** for:
+- Azure OpenAI for compliance requirements
+- Self-hosted models for data sovereignty
+- Hybrid cloud architectures
+
+</Steps>
+
+## Migration Between Providers
+
+<Warning>
+Changing providers requires re-embedding all existing memories. Vector dimensions must match across the entire dataset.
+</Warning>
+
+To migrate:
+
+<Steps>
+
+### Update configuration
+
+Change `EMBEDDING_PROVIDER` in `.env`
+
+### Re-embed memories
+
+Implement a migration script:
+
+```typescript
+import { db } from "@azen-sh/core/db"
+import { embeddingProvider } from "@azen-sh/core/embed"
+import { vectorStore } from "@azen-sh/core/vectors"
+
+const memories = await db.query.memories.findMany()
+
+for (const memory of memories) {
+  const vector = await embeddingProvider.embed(memory.content)
+  await vectorStore.upsert(memory.id, vector)
+}
+```
+
+### Verify migration
+
+Test search functionality to ensure results are relevant.
+
+</Steps>
+
+## Performance Optimization
+
+### Batch processing
+
+Always use `embedBatch` when processing multiple texts:
+
+```typescript
+// Good - single API call
+const vectors = await embeddingProvider.embedBatch(texts)
+
+// Bad - multiple API calls
+const vectors = await Promise.all(texts.map(t => embeddingProvider.embed(t)))
+```
+
+### Caching
+
+Consider caching embeddings for frequently accessed content to reduce API calls and latency.
+
+## Troubleshooting
+
+### Ollama: Connection refused
+
+Ensure Ollama is running:
+
+```bash
+ollama serve
+```
+
+### OpenAI: Invalid API key
+
+Verify your API key is correct and has not expired:
+
+```bash
+curl https://api.openai.com/v1/models \
+  -H "Authorization: Bearer $OPENAI_API_KEY"
+```
+
+### Custom: Endpoint not responding
+
+Test your custom endpoint:
+
+```bash
+curl $EMBEDDING_BASE_URL/embeddings \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -d '{"model":"your-model","input":"test"}'
+```
+
+### Dimension mismatch
+
+If you get vector dimension errors, ensure:
+- All memories use embeddings from the same model
+- Vector store is configured for correct dimensions
+- You re-embed after changing models
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Vector Stores" icon="database" href="/deployment/vector-stores">
+    Configure pgvector or Qdrant for storing embeddings
+  </Card>
+  <Card title="Configuration" icon="gear" href="/deployment/configuration">
+    Complete environment variable reference
+  </Card>
+  <Card title="Production" icon="rocket" href="/deployment/production">
+    Production deployment considerations for embeddings
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Learn how embeddings are used in the API
+  </Card>
+</CardGroup>

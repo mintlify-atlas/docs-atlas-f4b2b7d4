@@ -1,0 +1,737 @@
+---
+title: Production Deployment
+description: Best practices for deploying Azen in production environments
+---
+
+This guide covers production deployment strategies, security hardening, and operational best practices for running Azen at scale.
+
+## Production Readiness Checklist
+
+Before deploying to production, ensure you've completed these steps:
+
+<Steps>
+
+### Security Configuration
+
+- [ ] Change all default passwords
+- [ ] Use strong, randomly generated credentials
+- [ ] Enable SSL/TLS for all database connections
+- [ ] Set up firewall rules to restrict access
+- [ ] Use secrets management (not plain `.env` files)
+- [ ] Enable authentication on Redis
+- [ ] Configure Neo4j security settings
+
+### Infrastructure
+
+- [ ] Set up database backups (automated, tested restores)
+- [ ] Configure resource limits and autoscaling
+- [ ] Enable monitoring and alerting
+- [ ] Set up log aggregation
+- [ ] Configure health checks and readiness probes
+- [ ] Plan disaster recovery procedures
+
+### Performance
+
+- [ ] Create database indexes
+- [ ] Configure connection pooling
+- [ ] Set up caching strategy
+- [ ] Optimize vector store configuration
+- [ ] Load test with expected traffic
+
+### Operational
+
+- [ ] Document deployment procedures
+- [ ] Set up CI/CD pipelines
+- [ ] Configure environment-specific settings
+- [ ] Plan rollback procedures
+- [ ] Set up on-call rotation and runbooks
+
+</Steps>
+
+## Environment Configuration
+
+### Production Environment Variables
+
+Create a production `.env` with hardened settings:
+
+```env
+# Server
+NODE_ENV=production
+PORT=8080
+
+# Database - use connection pooling
+DATABASE_URL=postgresql://azen_user:STRONG_PASSWORD@prod-db.example.com:5432/azen?sslmode=require&pool_max=20
+REDIS_URL=rediss://default:REDIS_PASSWORD@prod-redis.example.com:6380
+
+# Neo4j - SSL enabled
+NEO4J_URI=bolt+s://prod-neo4j.example.com:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=STRONG_NEO4J_PASSWORD
+
+# Embeddings - production provider
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-proj-PRODUCTION_KEY
+EMBEDDING_MODEL=text-embedding-3-small
+
+# Vector Store - scalable option
+VECTOR_STORE=qdrant
+QDRANT_URL=https://prod-qdrant.example.com:6333
+QDRANT_API_KEY=QDRANT_API_KEY
+```
+
+<Warning>
+Never commit production `.env` files to version control. Use secrets management solutions like AWS Secrets Manager, HashiCorp Vault, or Kubernetes Secrets.
+</Warning>
+
+## Secrets Management
+
+### Using Environment Variables
+
+For simple deployments, use environment variables:
+
+```bash
+export DATABASE_URL="postgresql://..."
+export OPENAI_API_KEY="sk-..."
+bun run start
+```
+
+### Using Docker Secrets
+
+For Docker Swarm deployments:
+
+```yaml
+services:
+  azen:
+    image: azen:latest
+    secrets:
+      - database_url
+      - openai_api_key
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      OPENAI_API_KEY_FILE: /run/secrets/openai_api_key
+
+secrets:
+  database_url:
+    external: true
+  openai_api_key:
+    external: true
+```
+
+### Using Kubernetes Secrets
+
+For Kubernetes deployments:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: azen-secrets
+type: Opaque
+stringData:
+  DATABASE_URL: postgresql://...
+  OPENAI_API_KEY: sk-...
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azen
+spec:
+  template:
+    spec:
+      containers:
+      - name: azen
+        image: azen:latest
+        envFrom:
+        - secretRef:
+            name: azen-secrets
+```
+
+## Database Configuration
+
+### PostgreSQL Production Settings
+
+#### Connection Pooling
+
+Use connection pooling to handle concurrent requests efficiently:
+
+```env
+DATABASE_URL=postgresql://user:pass@host:5432/azen?pool_max=20&pool_min=5
+```
+
+#### SSL/TLS
+
+Always use SSL in production:
+
+```env
+DATABASE_URL=postgresql://user:pass@host:5432/azen?sslmode=require
+```
+
+#### Indexes
+
+Create performance-critical indexes:
+
+```sql
+-- User/app lookup
+CREATE INDEX idx_memories_user_app ON memories(user_id, app_id);
+
+-- Vector search (pgvector)
+CREATE INDEX idx_memories_embedding ON memories 
+USING ivfflat (embedding vector_cosine_ops)
+WITH (lists = 100);
+
+-- Or HNSW for better recall (PG 16+)
+CREATE INDEX idx_memories_embedding_hnsw ON memories 
+USING hnsw (embedding vector_cosine_ops);
+
+-- Created at for sorting
+CREATE INDEX idx_memories_created_at ON memories(created_at DESC);
+
+-- Expiry for TTL cleanup
+CREATE INDEX idx_memories_expires_at ON memories(expires_at) 
+WHERE expires_at IS NOT NULL;
+```
+
+#### Backups
+
+Set up automated backups:
+
+```bash
+# Daily backup script
+pg_dump -h prod-db.example.com -U azen_user -F c azen > backup_$(date +%Y%m%d).dump
+
+# Upload to S3
+aws s3 cp backup_$(date +%Y%m%d).dump s3://azen-backups/
+```
+
+### Redis Production Settings
+
+Enable authentication and SSL:
+
+```bash
+# redis.conf
+requirepass YOUR_STRONG_PASSWORD
+tls-port 6380
+tls-cert-file /path/to/cert.pem
+tls-key-file /path/to/key.pem
+```
+
+### Neo4j Production Settings
+
+Harden Neo4j configuration:
+
+```bash
+# neo4j.conf
+dbms.security.auth_enabled=true
+dbms.connector.bolt.enabled=true
+dbms.connector.bolt.tls_level=REQUIRED
+
+# Performance
+dbms.memory.heap.initial_size=2g
+dbms.memory.heap.max_size=4g
+dbms.memory.pagecache.size=2g
+```
+
+## Vector Store Production Configuration
+
+### pgvector Production
+
+Optimize for production workloads:
+
+```sql
+-- Tune maintenance
+ALTER TABLE memories SET (autovacuum_vacuum_scale_factor = 0.01);
+
+-- Optimize index
+SET maintenance_work_mem = '2GB';
+REINDEX INDEX idx_memories_embedding;
+```
+
+### Qdrant Production
+
+Deploy Qdrant with production settings:
+
+```yaml
+# docker-compose.prod.yml
+qdrant:
+  image: qdrant/qdrant:latest
+  environment:
+    QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY}
+    QDRANT__STORAGE__OPTIMIZERS__INDEXING_THRESHOLD: 20000
+  volumes:
+    - qdrant_data:/qdrant/storage
+  deploy:
+    resources:
+      limits:
+        memory: 8G
+      reservations:
+        memory: 4G
+```
+
+Or use Qdrant Cloud for managed hosting:
+
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=https://your-cluster.qdrant.cloud:6333
+QDRANT_API_KEY=your-production-key
+```
+
+## Deployment Strategies
+
+### Docker Compose Production
+
+Create `docker-compose.prod.yml`:
+
+```yaml
+version: '3.8'
+
+services:
+  azen:
+    build: .
+    restart: always
+    ports:
+      - "8080:8080"
+    environment:
+      NODE_ENV: production
+    env_file:
+      - .env.production
+    depends_on:
+      - postgres
+      - redis
+      - neo4j
+      - qdrant
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: always
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: '4'
+          memory: 8G
+
+  redis:
+    image: redis:7-alpine
+    restart: always
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redisdata:/data
+
+  neo4j:
+    image: neo4j:5
+    restart: always
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD}
+    volumes:
+      - neo4jdata:/data
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: always
+    volumes:
+      - qdrantdata:/qdrant/storage
+
+volumes:
+  pgdata:
+  redisdata:
+  neo4jdata:
+  qdrantdata:
+```
+
+Deploy with:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d
+```
+
+### Kubernetes Deployment
+
+Example Kubernetes manifests:
+
+<CodeGroup>
+
+```yaml Deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: azen
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: azen
+  template:
+    metadata:
+      labels:
+        app: azen
+    spec:
+      containers:
+      - name: azen
+        image: azen:latest
+        ports:
+        - containerPort: 8080
+        envFrom:
+        - secretRef:
+            name: azen-secrets
+        resources:
+          requests:
+            cpu: 500m
+            memory: 1Gi
+          limits:
+            cpu: 2
+            memory: 4Gi
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+```
+
+```yaml Service
+apiVersion: v1
+kind: Service
+metadata:
+  name: azen
+spec:
+  selector:
+    app: azen
+  ports:
+  - port: 80
+    targetPort: 8080
+  type: LoadBalancer
+```
+
+```yaml HorizontalPodAutoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: azen
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: azen
+  minReplicas: 3
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+```
+
+</CodeGroup>
+
+### Cloud Platform Deployments
+
+<AccordionGroup>
+
+<Accordion title="AWS (ECS + RDS)">
+
+1. **Database**: Use RDS PostgreSQL with pgvector
+2. **Vector Store**: Use managed Qdrant Cloud or RDS
+3. **Graph**: Use EC2 for Neo4j or Neo4j Aura
+4. **Compute**: Deploy on ECS Fargate
+5. **Secrets**: Use AWS Secrets Manager
+6. **Monitoring**: CloudWatch + X-Ray
+
+</Accordion>
+
+<Accordion title="Google Cloud (GKE + Cloud SQL)">
+
+1. **Database**: Cloud SQL for PostgreSQL
+2. **Vector Store**: GCE for Qdrant or Qdrant Cloud
+3. **Graph**: GCE for Neo4j or Neo4j Aura
+4. **Compute**: GKE for container orchestration
+5. **Secrets**: Secret Manager
+6. **Monitoring**: Cloud Monitoring + Trace
+
+</Accordion>
+
+<Accordion title="Azure (AKS + PostgreSQL)">
+
+1. **Database**: Azure Database for PostgreSQL
+2. **Vector Store**: Azure Container Instances for Qdrant
+3. **Graph**: Azure VM for Neo4j or Neo4j Aura
+4. **Compute**: AKS for container orchestration
+5. **Secrets**: Key Vault
+6. **Monitoring**: Application Insights
+
+</Accordion>
+
+</AccordionGroup>
+
+## Performance Optimization
+
+### Application-Level
+
+<Steps>
+
+### Enable production mode
+
+```env
+NODE_ENV=production
+```
+
+This disables debug logging and enables optimizations.
+
+### Configure connection pooling
+
+Ensure database connections are pooled:
+
+```env
+DATABASE_URL=postgresql://...?pool_max=20&pool_min=5
+```
+
+### Use batch operations
+
+When adding multiple memories, use batch embedding:
+
+```typescript
+const vectors = await embeddingProvider.embedBatch(texts)
+```
+
+### Implement caching
+
+Cache frequently accessed memories in Redis:
+
+```typescript
+const cached = await redis.get(`memory:${id}`)
+if (cached) return JSON.parse(cached)
+
+const memory = await db.query.memories.findFirst({ where: eq(memories.id, id) })
+await redis.set(`memory:${id}`, JSON.stringify(memory), 'EX', 3600)
+return memory
+```
+
+</Steps>
+
+### Database-Level
+
+<Steps>
+
+### Tune PostgreSQL
+
+```sql
+-- Increase work memory for vector operations
+ALTER SYSTEM SET work_mem = '256MB';
+
+-- Tune for SSDs
+ALTER SYSTEM SET random_page_cost = 1.1;
+
+-- Increase shared buffers
+ALTER SYSTEM SET shared_buffers = '8GB';
+```
+
+### Partition large tables
+
+For very large datasets, partition by date or user:
+
+```sql
+CREATE TABLE memories (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL,
+  -- other columns
+) PARTITION BY RANGE (created_at);
+
+CREATE TABLE memories_2026_01 PARTITION OF memories
+FOR VALUES FROM ('2026-01-01') TO ('2026-02-01');
+```
+
+### Analyze query performance
+
+```sql
+EXPLAIN ANALYZE
+SELECT * FROM memories
+WHERE user_id = 'user_123'
+ORDER BY embedding <=> '[...]'::vector
+LIMIT 10;
+```
+
+</Steps>
+
+## Security Hardening
+
+### Network Security
+
+<Steps>
+
+### Use private networks
+
+Keep databases on private subnets:
+
+```yaml
+networks:
+  frontend:
+  backend:
+    internal: true
+
+services:
+  azen:
+    networks:
+      - frontend
+      - backend
+  postgres:
+    networks:
+      - backend
+```
+
+### Configure firewalls
+
+Only allow necessary traffic:
+
+```bash
+# Allow only from app servers
+ufw allow from 10.0.1.0/24 to any port 5432
+```
+
+### Use VPNs or bastion hosts
+
+Never expose databases directly to the internet.
+
+</Steps>
+
+### Application Security
+
+<Steps>
+
+### Implement rate limiting
+
+Add rate limiting middleware:
+
+```typescript
+import { rateLimiter } from 'hono-rate-limiter'
+
+app.use('*', rateLimiter({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100 // limit each IP to 100 requests per windowMs
+}))
+```
+
+### Add authentication
+
+Implement API key authentication:
+
+```typescript
+app.use('*', async (c, next) => {
+  const apiKey = c.req.header('X-API-Key')
+  if (!apiKey || !isValidApiKey(apiKey)) {
+    return c.json({ error: 'Unauthorized' }, 401)
+  }
+  await next()
+})
+```
+
+### Validate inputs
+
+Sanitize all user inputs:
+
+```typescript
+import { z } from 'zod'
+
+const memorySchema = z.object({
+  userId: z.string().min(1).max(255),
+  appId: z.string().min(1).max(255),
+  content: z.string().min(1).max(10000)
+})
+```
+
+</Steps>
+
+## Disaster Recovery
+
+### Backup Strategy
+
+<Steps>
+
+### Automated PostgreSQL backups
+
+```bash
+#!/bin/bash
+# backup.sh - Run daily via cron
+
+DATESTAMP=$(date +%Y%m%d_%H%M%S)
+BACKUP_DIR=/backups/postgres
+
+pg_dump -h $DB_HOST -U $DB_USER -F c azen > $BACKUP_DIR/azen_$DATESTAMP.dump
+
+# Encrypt and upload to S3
+gpg --encrypt --recipient backup@example.com $BACKUP_DIR/azen_$DATESTAMP.dump
+aws s3 cp $BACKUP_DIR/azen_$DATESTAMP.dump.gpg s3://azen-backups/postgres/
+
+# Cleanup old backups (keep 30 days)
+find $BACKUP_DIR -mtime +30 -delete
+```
+
+### Neo4j backups
+
+```bash
+neo4j-admin database dump neo4j --to=/backups/neo4j/neo4j_$(date +%Y%m%d).dump
+```
+
+### Qdrant snapshots
+
+```bash
+curl -X POST 'http://localhost:6333/collections/azen_memories/snapshots'
+```
+
+### Test restores regularly
+
+Schedule quarterly restore tests to verify backup integrity.
+
+</Steps>
+
+### Recovery Procedures
+
+Document step-by-step recovery procedures:
+
+1. **Restore PostgreSQL**: `pg_restore -d azen backup.dump`
+2. **Restore Neo4j**: `neo4j-admin database load neo4j --from=/path/to/dump`
+3. **Restore Qdrant**: Use snapshot restore API
+4. **Verify data integrity**: Run consistency checks
+5. **Update DNS**: Point traffic to recovered instance
+
+## Monitoring and Observability
+
+See the [Monitoring](/deployment/monitoring) guide for comprehensive monitoring setup.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Monitoring" icon="chart-line" href="/deployment/monitoring">
+    Set up comprehensive monitoring and alerting
+  </Card>
+  <Card title="Configuration" icon="gear" href="/deployment/configuration">
+    Review all configuration options
+  </Card>
+  <Card title="Docker Setup" icon="docker" href="/deployment/docker-setup">
+    Deep dive into Docker infrastructure
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Explore the complete API documentation
+  </Card>
+</CardGroup>

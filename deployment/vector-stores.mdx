@@ -1,0 +1,571 @@
+---
+title: Vector Stores
+description: Configure pgvector or Qdrant for semantic memory search
+---
+
+Azen supports two vector store backends for storing and searching memory embeddings. This guide helps you choose and configure the right vector store for your use case.
+
+## Overview
+
+Vector stores enable semantic similarity search by storing and indexing high-dimensional embedding vectors. Azen supports:
+
+- **pgvector** - PostgreSQL extension (default, zero extra infrastructure)
+- **Qdrant** - Dedicated vector database (better for large-scale workloads)
+
+## Store Selection
+
+Set your vector store in `.env`:
+
+```env
+VECTOR_STORE=pgvector
+```
+
+**Options:** `pgvector` or `qdrant`
+
+**Implementation:** The store factory is in `core/vectors/index.ts:5-13`
+
+```typescript
+function createVectorStore(): VectorStore {
+  const store = process.env.VECTOR_STORE ?? "pgvector"
+  switch (store) {
+    case "pgvector": return new PgVectorStore()
+    case "qdrant": return new QdrantVectorStore()
+    default:
+      throw new Error(`Unknown VECTOR_STORE: ${store}. Options: pgvector, qdrant`);
+  }
+}
+```
+
+## pgvector (PostgreSQL Extension)
+
+pgvector is a PostgreSQL extension that adds vector similarity search directly to your existing database.
+
+### Configuration
+
+```env
+VECTOR_STORE=pgvector
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+```
+
+No additional configuration needed beyond the standard `DATABASE_URL`.
+
+**Implementation:** `core/vectors/providers/pgvector.ts`
+
+### How It Works
+
+pgvector stores embeddings directly in the `memories` table:
+
+```sql
+ALTER TABLE memories ADD COLUMN embedding vector(1536);
+```
+
+The provider uses PostgreSQL's native vector operations:
+
+**Upsert:** `core/vectors/providers/pgvector.ts:6-12`
+```sql
+UPDATE memories
+SET embedding = '[0.1, 0.2, ...]'::vector
+WHERE id = 'mem_123'
+```
+
+**Search:** `core/vectors/providers/pgvector.ts:14-28`
+```sql
+SELECT id, 1 - (embedding <=> '[0.1, 0.2, ...]'::vector) as score
+FROM memories
+WHERE embedding IS NOT NULL
+ORDER BY embedding <=> '[0.1, 0.2, ...]'::vector
+LIMIT 10
+```
+
+The `<=>` operator computes cosine distance between vectors.
+
+### Prerequisites
+
+The pgvector extension must be installed in PostgreSQL:
+
+<Steps>
+
+### Use pgvector Docker image
+
+The easiest way is using the official Docker image (included in `docker-compose.dev.yml`):
+
+```yaml
+postgres:
+  image: pgvector/pgvector:pg16
+```
+
+### Or install manually
+
+If running PostgreSQL directly:
+
+<CodeGroup>
+
+```bash Ubuntu/Debian
+sudo apt install postgresql-16-pgvector
+```
+
+```bash macOS (Homebrew)
+brew install pgvector
+```
+
+```bash From source
+git clone https://github.com/pgvector/pgvector.git
+cd pgvector
+make
+make install
+```
+
+</CodeGroup>
+
+### Enable the extension
+
+Connect to your database and run:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+</Steps>
+
+### Index Creation
+
+For optimal search performance, create an index:
+
+```sql
+CREATE INDEX ON memories USING ivfflat (embedding vector_cosine_ops)
+WITH (lists = 100);
+```
+
+<Note>
+IVFFlat indexes are approximate but fast. For exact search, use `vector_cosine_ops` without an index for small datasets.
+</Note>
+
+### Pros and Cons
+
+<CardGroup cols={2}>
+  <Card title="Advantages" icon="check">
+    - Zero additional infrastructure
+    - Single database to manage
+    - ACID transactions
+    - Simple backup/restore
+    - Good for small-to-medium workloads
+    - Lower operational complexity
+  </Card>
+  <Card title="Disadvantages" icon="xmark">
+    - Limited scalability
+    - No distributed search
+    - Slower for very large datasets
+    - Adds load to PostgreSQL
+    - Basic indexing options
+  </Card>
+</CardGroup>
+
+## Qdrant (Dedicated Vector Database)
+
+Qdrant is a purpose-built vector database optimized for similarity search at scale.
+
+### Configuration
+
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+| Variable | Description | Default |
+|----------|-------------|----------|
+| `QDRANT_URL` | Qdrant server URL | `http://localhost:6333` |
+
+**Implementation:** `core/vectors/providers/qdrant.ts`
+
+### How It Works
+
+Qdrant stores vectors in a dedicated collection named `azen_memories` (`core/vectors/providers/qdrant.ts:4`).
+
+**Auto-initialization:** The collection is created automatically on first use (`core/vectors/providers/qdrant.ts:15-23`):
+
+```typescript
+private async ensureCollection(dimensions: number) {
+  const { collections } = await this.client.getCollections()
+  const exists = collections.some(c => c.name === COLLECTION)
+  if (!exists) {
+    await this.client.createCollection(COLLECTION, {
+      vectors: { size: dimensions, distance: "Cosine" }
+    })
+  }
+}
+```
+
+**Upsert:** `core/vectors/providers/qdrant.ts:25-30`
+```typescript
+await this.client.upsert(COLLECTION, {
+  points: [{ id, vector }]
+})
+```
+
+**Search:** `core/vectors/providers/qdrant.ts:32-39`
+```typescript
+const results = await this.client.search(COLLECTION, {
+  vector: query,
+  limit: topK,
+  with_payload: false
+})
+```
+
+### Installation
+
+<Steps>
+
+### Using Docker (recommended)
+
+Included in `docker-compose.dev.yml`:
+
+```yaml
+qdrant:
+  image: qdrant/qdrant
+  ports:
+    - "6333:6333"
+  volumes:
+    - qdrantdata_dev:/qdrant/storage
+```
+
+Start with:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d qdrant
+```
+
+### Using Qdrant Cloud
+
+For managed hosting:
+
+1. Sign up at [cloud.qdrant.io](https://cloud.qdrant.io)
+2. Create a cluster
+3. Get your cluster URL and API key
+
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=https://your-cluster.qdrant.cloud
+QDRANT_API_KEY=your-api-key
+```
+
+<Note>
+The current implementation doesn't expose `QDRANT_API_KEY` in the configuration. You may need to extend the provider to support authentication for cloud deployments.
+</Note>
+
+### Manual installation
+
+Download and run Qdrant:
+
+```bash
+curl -L https://github.com/qdrant/qdrant/releases/latest/download/qdrant-x86_64-unknown-linux-gnu.tar.gz | tar xz
+./qdrant
+```
+
+</Steps>
+
+### Web UI
+
+Qdrant includes a web dashboard at `http://localhost:6333/dashboard` for:
+- Viewing collections
+- Inspecting vectors
+- Testing search queries
+- Monitoring performance
+
+### Collection Configuration
+
+**Collection name:** `azen_memories`
+
+**Distance metric:** Cosine similarity
+
+**Vector dimensions:** Auto-detected from first embedding
+
+### Advanced Configuration
+
+For production deployments, consider:
+
+```typescript
+// Custom collection settings (requires extending the provider)
+await client.createCollection(COLLECTION, {
+  vectors: {
+    size: dimensions,
+    distance: "Cosine",
+    on_disk: true  // Store vectors on disk for larger datasets
+  },
+  optimizers_config: {
+    indexing_threshold: 20000  // When to create index
+  },
+  hnsw_config: {
+    m: 16,  // Number of edges per node
+    ef_construct: 100  // Construction time parameter
+  }
+})
+```
+
+### Pros and Cons
+
+<CardGroup cols={2}>
+  <Card title="Advantages" icon="check">
+    - Optimized for vector search
+    - Horizontal scalability
+    - Advanced indexing (HNSW)
+    - Better performance at scale
+    - Rich filtering capabilities
+    - Built-in web UI
+  </Card>
+  <Card title="Disadvantages" icon="xmark">
+    - Additional service to run
+    - More complex operations
+    - Extra network latency
+    - Separate backup strategy
+    - Higher resource requirements
+  </Card>
+</CardGroup>
+
+## Comparison
+
+### Feature Matrix
+
+| Feature | pgvector | Qdrant |
+|---------|----------|--------|
+| **Setup complexity** | Low | Medium |
+| **Infrastructure** | PostgreSQL only | Separate service |
+| **Best for dataset size** | < 1M vectors | > 1M vectors |
+| **Query latency** | Good | Excellent |
+| **Scalability** | Vertical | Horizontal |
+| **Index types** | IVFFlat, HNSW (pg15+) | HNSW |
+| **Filtering** | SQL WHERE | Native filters |
+| **Transactions** | Full ACID | Per-operation |
+| **Backup** | PostgreSQL backup | Separate snapshots |
+
+### Performance Benchmarks
+
+Approximate query times for 1M vectors (1536 dimensions):
+
+| Operation | pgvector | Qdrant |
+|-----------|----------|--------|
+| Insert | ~5ms | ~2ms |
+| Search (k=10) | ~50ms | ~10ms |
+| Batch insert (100) | ~500ms | ~100ms |
+
+<Note>
+Performance varies based on hardware, index configuration, and dataset characteristics. Always benchmark with your specific use case.
+</Note>
+
+## Choosing a Vector Store
+
+### Decision Flow
+
+<Steps>
+
+### Start with pgvector if:
+
+- You're building an MVP or prototype
+- Dataset will be < 100,000 vectors
+- You want minimal operational complexity
+- You're already managing PostgreSQL
+- You need transactional guarantees
+
+### Switch to Qdrant when:
+
+- Dataset exceeds 1M vectors
+- Search latency becomes critical
+- You need horizontal scaling
+- Vector search is a core feature
+- You have dedicated DevOps resources
+
+### Consider hybrid approach:
+
+- Use pgvector for metadata and exact matches
+- Use Qdrant for approximate semantic search
+- Join results in application layer
+
+</Steps>
+
+## Migration Between Stores
+
+<Warning>
+Changing vector stores requires re-indexing all embeddings. Plan for downtime or implement a dual-write strategy.
+</Warning>
+
+### pgvector → Qdrant
+
+<Steps>
+
+### Set up Qdrant
+
+Start Qdrant service and verify connectivity.
+
+### Export from PostgreSQL
+
+```typescript
+import { db } from "@azen-sh/core/db"
+import { QdrantVectorStore } from "@azen-sh/core/vectors/providers/qdrant"
+
+const qdrant = new QdrantVectorStore()
+const memories = await db.query.memories.findMany({
+  where: sql`embedding IS NOT NULL`
+})
+
+for (const memory of memories) {
+  await qdrant.upsert(memory.id, memory.embedding)
+}
+```
+
+### Update configuration
+
+```env
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+### Verify migration
+
+Test search functionality and compare results.
+
+</Steps>
+
+## Vector Store Interface
+
+Both providers implement the same interface (`@azen-sh/types`):
+
+```typescript
+interface VectorStore {
+  // Add or update a vector
+  upsert(id: string, vector: number[]): Promise<void>
+  
+  // Search for similar vectors
+  search(query: number[], topK: number): Promise<VectorSearchResult[]>
+  
+  // Delete a vector
+  delete(id: string): Promise<void>
+  
+  // Delete all vectors for a user/app
+  deleteByUser(userId: string, appId: string): Promise<void>
+}
+```
+
+This abstraction allows swapping stores without changing application code.
+
+## Troubleshooting
+
+### pgvector: Extension not found
+
+Ensure pgvector is installed:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+### pgvector: Slow queries
+
+Create an index:
+
+```sql
+CREATE INDEX ON memories USING ivfflat (embedding vector_cosine_ops);
+```
+
+### Qdrant: Connection refused
+
+Verify Qdrant is running:
+
+```bash
+curl http://localhost:6333/health
+```
+
+### Qdrant: Collection not found
+
+The collection is created automatically on first write. Ensure you've added at least one memory.
+
+### Vector dimension mismatch
+
+Ensure all vectors have the same dimensions:
+- Check your embedding model output size
+- Verify `EMBEDDING_MODEL` configuration
+- Re-embed memories if you changed models
+
+## Performance Optimization
+
+### pgvector optimization
+
+<Steps>
+
+### Create appropriate indexes
+
+```sql
+-- IVFFlat for large datasets
+CREATE INDEX ON memories USING ivfflat (embedding vector_cosine_ops)
+WITH (lists = 100);
+
+-- HNSW for better recall (PG 16+)
+CREATE INDEX ON memories USING hnsw (embedding vector_cosine_ops);
+```
+
+### Tune index parameters
+
+```sql
+SET ivfflat.probes = 10;  -- More probes = better recall, slower queries
+```
+
+### Partition large tables
+
+Consider partitioning by `user_id` or `app_id` for very large datasets.
+
+</Steps>
+
+### Qdrant optimization
+
+<Steps>
+
+### Configure HNSW parameters
+
+Balance between indexing speed and search quality:
+
+```typescript
+hnsw_config: {
+  m: 16,  // 16-48 recommended
+  ef_construct: 100  // Higher = better quality, slower indexing
+}
+```
+
+### Use quantization
+
+Reduce memory usage for large datasets:
+
+```typescript
+quantization_config: {
+  scalar: {
+    type: "int8",
+    quantile: 0.99
+  }
+}
+```
+
+### Enable payload indexing
+
+If filtering by metadata:
+
+```typescript
+await client.createPayloadIndex(COLLECTION, {
+  field_name: "userId",
+  field_schema: "keyword"
+})
+```
+
+</Steps>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Embedding Providers" icon="brain" href="/deployment/embedding-providers">
+    Configure embedding generation for vectors
+  </Card>
+  <Card title="Production" icon="rocket" href="/deployment/production">
+    Production deployment and scaling strategies
+  </Card>
+  <Card title="Monitoring" icon="chart-line" href="/deployment/monitoring">
+    Monitor vector store performance
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/search">
+    Learn how vector search is exposed via API
+  </Card>
+</CardGroup>

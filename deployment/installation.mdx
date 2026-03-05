@@ -1,0 +1,199 @@
+---
+title: Installation
+description: Install and set up Azen memory infrastructure
+---
+
+Azen is a self-hostable memory infrastructure for AI agents. This guide walks you through the installation process from scratch.
+
+## Prerequisites
+
+Before installing Azen, ensure you have the following installed:
+
+- **Bun** v1.0 or higher (runtime and package manager)
+- **Docker** and **Docker Compose** (for infrastructure services)
+- **Git** (to clone the repository)
+
+<Note>
+Azen uses Bun as its runtime. If you need to install Bun, visit [bun.sh](https://bun.sh) for installation instructions.
+</Note>
+
+## Installation Steps
+
+<Steps>
+
+### Clone the repository
+
+Clone the Azen repository from GitHub:
+
+```bash
+git clone https://github.com/govindvashishat/azen-sh
+cd azen-sh
+```
+
+### Install dependencies
+
+Install all project dependencies using Bun:
+
+```bash
+bun install
+```
+
+This will install dependencies for all packages in the monorepo, including:
+- Server (Hono REST API)
+- Core engine (memory, search, embeddings, vectors)
+- MCP server
+- Framework integrations (Vercel AI, LangChain)
+
+### Start infrastructure services
+
+Azen requires several backend services. Start them using Docker Compose:
+
+```bash
+docker compose -f docker-compose.dev.yml up -d
+```
+
+This command starts the following services:
+
+- **PostgreSQL** (port 5432) - with pgvector extension
+- **Redis** (port 6379) - for caching
+- **Neo4j** (ports 7474, 7687) - for graph relationships
+- **Qdrant** (port 6333) - optional vector database
+
+<Note>
+The `-d` flag runs containers in detached mode. Remove it if you want to see logs in real-time.
+</Note>
+
+### Configure environment variables
+
+Create your environment configuration:
+
+```bash
+cp .env.example .env
+```
+
+See the [Configuration](/deployment/configuration) guide for detailed environment variable documentation.
+
+### Run database migrations
+
+Initialize the database schema:
+
+```bash
+bun run --filter ./core db:migrate
+```
+
+This creates all necessary tables and indexes in PostgreSQL, including:
+- `memories` table with pgvector support
+- User and app namespacing indexes
+- Full-text search indexes
+
+### Start the development server
+
+Start the Azen API server:
+
+```bash
+bun run dev
+```
+
+The API server will start at `http://localhost:3000`.
+
+</Steps>
+
+## Verify Installation
+
+Test that your Azen installation is working correctly:
+
+```bash
+curl http://localhost:3000/health
+```
+
+You should receive a response like:
+
+```json
+{
+  "status": "ok",
+  "timestamp": "2026-03-05T10:00:00.000Z",
+  "version": "0.1.0"
+}
+```
+
+## Quick Test
+
+Create your first memory:
+
+```bash
+curl -X POST http://localhost:3000/memories \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "test-app",
+    "content": "The user prefers concise technical documentation."
+  }'
+```
+
+## Monorepo Structure
+
+Azen is organized as a monorepo with the following structure:
+
+```
+azen-sh/
+├── server/              # Hono REST API server
+├── core/                # Core engine
+│   ├── memories/        # Memory CRUD operations
+│   ├── search/          # Semantic search service
+│   ├── embed/           # Embedding providers
+│   ├── vectors/         # Vector store abstractions
+│   ├── graph/           # Neo4j graph operations
+│   └── db/              # Drizzle ORM + migrations
+├── packages/
+│   ├── mcp/             # Model Context Protocol server
+│   ├── types/           # Shared TypeScript types
+│   └── integrations/
+│       ├── vercel-ai/   # Vercel AI SDK integration
+│       └── langchain/   # LangChain integration
+└── examples/
+    ├── nextjs-chatbot/  # Next.js chatbot example
+    └── agent-mcp/       # MCP agent example
+```
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Configuration" icon="gear" href="/deployment/configuration">
+    Configure embedding providers, vector stores, and environment variables
+  </Card>
+  <Card title="Docker Setup" icon="docker" href="/deployment/docker-setup">
+    Learn about Docker services and container configuration
+  </Card>
+  <Card title="Embedding Providers" icon="brain" href="/deployment/embedding-providers">
+    Set up Ollama, OpenAI, or custom embedding providers
+  </Card>
+  <Card title="Vector Stores" icon="database" href="/deployment/vector-stores">
+    Choose between pgvector and Qdrant for vector storage
+  </Card>
+</CardGroup>
+
+## Troubleshooting
+
+### Docker services not starting
+
+Check if ports are already in use:
+
+```bash
+docker compose -f docker-compose.dev.yml ps
+```
+
+### Migration errors
+
+Ensure PostgreSQL is running and accessible:
+
+```bash
+docker compose -f docker-compose.dev.yml logs postgres
+```
+
+### Port conflicts
+
+If default ports are in use, you can modify `docker-compose.dev.yml` to use different ports.
+
+<Warning>
+Make sure to update the corresponding environment variables if you change service ports.
+</Warning>

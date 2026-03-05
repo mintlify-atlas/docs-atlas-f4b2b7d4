@@ -1,80 +1,301 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+title: Quickstart
+description: Get started with Azen in 5 minutes
 ---
 
-## Get started in three steps
+Get Azen up and running locally with this step-by-step guide. You'll set up the full stack (PostgreSQL, Neo4j, Redis, Qdrant) and make your first API calls.
 
-Get your documentation site running locally and make your first customization.
+<Steps>
 
-### Step 1: Set up your local environment
+### Clone and install dependencies
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+Azen uses Bun as its runtime. Make sure you have [Bun installed](https://bun.sh) before proceeding.
 
-### Step 2: Deploy your changes
+```bash
+git clone https://github.com/govindvashishat/azen-sh
+cd azen-sh
+bun install
+```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+### Start the infrastructure
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+Bring up PostgreSQL (with pgvector), Neo4j, Qdrant, and Redis using Docker Compose:
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash
+docker compose -f docker-compose.dev.yml up -d
+```
 
-### Step 3: Go live
+This command starts:
+- **PostgreSQL** on `localhost:5432` (with pgvector extension)
+- **Neo4j** on `localhost:7474` (browser) and `localhost:7687` (bolt protocol)
+- **Qdrant** on `localhost:6333`
+- **Redis** on `localhost:6379`
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+<Info>
+You can view the Neo4j browser interface at [http://localhost:7474](http://localhost:7474) with credentials `neo4j/password`.
+</Info>
 
-## Next steps
+### Configure environment variables
 
-Now that you have your docs running, explore these key features:
+Copy the example environment file and configure your settings:
 
-<CardGroup cols={2}>
+```bash
+cp .env.example .env
+```
 
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
+Edit `.env` with your preferred configuration:
 
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
+<CodeGroup>
 
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
+```bash Local (Ollama)
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
 
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
 
-</CardGroup>
+# Embedding provider: Use Ollama for fully local embeddings
+EMBEDDING_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=nomic-embed-text
+
+# Vector store: pgvector (zero extra infra)
+VECTOR_STORE=pgvector
+```
+
+```bash OpenAI
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+
+# Embedding provider: OpenAI
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+
+# Vector store: Qdrant for better scale
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+```bash Custom Provider
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+
+# Embedding provider: Any OpenAI-compatible endpoint
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-api.com/v1
+OPENAI_API_KEY=your-key
+EMBEDDING_MODEL=your-model-name
+
+# Vector store
+VECTOR_STORE=pgvector
+```
+
+</CodeGroup>
 
 <Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
+If using Ollama locally, make sure to pull the embedding model first:
+```bash
+ollama pull nomic-embed-text
+```
 </Note>
+
+### Run migrations and start the server
+
+Initialize the database schema and start the API server:
+
+```bash
+bun run --filter ./core db:migrate
+bun run dev
+```
+
+You should see:
+```
+✅ Neo4j ready
+🚀 Running on http://localhost:3000
+```
+
+### Make your first API call
+
+Create your first memory:
+
+```bash
+curl -X POST http://localhost:3000/memories \
+  -H "Content-Type: application/json" \
+  -d '{
+    "userId": "user_123",
+    "appId": "my-chatbot",
+    "content": "The user prefers concise responses and dislikes bullet points.",
+    "metadata": { "source": "conversation", "turn": 42 }
+  }'
+```
+
+Response:
+```json
+{
+  "id": "mem_01jk...",
+  "userId": "user_123",
+  "appId": "my-chatbot",
+  "content": "The user prefers concise responses and dislikes bullet points.",
+  "metadata": { "source": "conversation", "turn": 42 },
+  "createdAt": "2026-03-05T10:00:00.000Z",
+  "updatedAt": "2026-03-05T10:00:00.000Z"
+}
+```
+
+### Search for memories semantically
+
+Search by meaning, not keywords:
+
+```bash
+curl "http://localhost:3000/search?userId=user_123&appId=my-chatbot&query=user+communication+style&topK=5"
+```
+
+Response:
+```json
+[
+  {
+    "memory": {
+      "id": "mem_01jk...",
+      "userId": "user_123",
+      "appId": "my-chatbot",
+      "content": "The user prefers concise responses and dislikes bullet points.",
+      "metadata": { "source": "conversation", "turn": 42 },
+      "createdAt": "2026-03-05T10:00:00.000Z",
+      "updatedAt": "2026-03-05T10:00:00.000Z"
+    },
+    "score": 0.94
+  }
+]
+```
+
+</Steps>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="diagram-project" href="/concepts/architecture">
+    Understand the triple-write pattern and how Azen stores memories
+  </Card>
+  <Card title="Semantic Search" icon="magnifying-glass" href="/concepts/semantic-search">
+    Learn how vector embeddings power intelligent memory retrieval
+  </Card>
+  <Card title="Graph Traversal" icon="circle-nodes" href="/concepts/graph-traversal">
+    Explore relationship-based memory navigation with Neo4j
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Full REST API documentation and examples
+  </Card>
+</CardGroup>
+
+## Using with frameworks
+
+Azen integrates seamlessly with popular AI frameworks:
+
+<Tabs>
+  <Tab title="Vercel AI SDK">
+    ```typescript
+    import { AzenMemory } from "@azen-sh/vercel-ai"
+
+    const memory = new AzenMemory({ baseUrl: "http://localhost:3000" })
+
+    // Before generating a response, retrieve relevant context
+    const context = await memory.search({
+      userId: "user_123",
+      query: userMessage,
+      topK: 5,
+    })
+
+    // Include context in your prompt
+    const response = await generateText({
+      model: openai("gpt-4"),
+      system: `Relevant context: ${JSON.stringify(context)}`,
+      prompt: userMessage,
+    })
+    ```
+  </Tab>
+  <Tab title="LangChain">
+    ```typescript
+    import { AzenMemoryStore } from "@azen-sh/langchain"
+
+    const store = new AzenMemoryStore({
+      baseUrl: "http://localhost:3000",
+      userId: "user_123",
+    })
+
+    // Use as a memory backend in your chain
+    const chain = ConversationChain.fromLLM(llm, {
+      memory: new BufferMemory({ chatHistory: store }),
+    })
+    ```
+  </Tab>
+  <Tab title="MCP Server">
+    Expose Azen as an MCP tool for Claude Desktop, Cursor, or any MCP client:
+
+    ```bash
+    bun run --filter ./packages/mcp start
+    ```
+
+    Add to your MCP client config:
+
+    ```json
+    {
+      "mcpServers": {
+        "azen": {
+          "command": "bun",
+          "args": ["run", "./packages/mcp/index.ts"],
+          "env": { "AZEN_API_URL": "http://localhost:3000" }
+        }
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Troubleshooting
+
+<Accordion title="Port already in use">
+  If port 3000 is already in use, you can change it in `.env`:
+  ```bash
+  PORT=3001
+  ```
+</Accordion>
+
+<Accordion title="Cannot connect to PostgreSQL">
+  Make sure Docker containers are running:
+  ```bash
+  docker ps
+  ```
+  
+  You should see containers for `postgres`, `neo4j`, `qdrant`, and `redis`. If not, restart:
+  ```bash
+  docker compose -f docker-compose.dev.yml down
+  docker compose -f docker-compose.dev.yml up -d
+  ```
+</Accordion>
+
+<Accordion title="Ollama connection failed">
+  If using Ollama locally, ensure it's running:
+  ```bash
+  # macOS/Linux
+  ollama serve
+  
+  # Then pull the model
+  ollama pull nomic-embed-text
+  ```
+</Accordion>
+
+<Accordion title="Neo4j authentication failed">
+  Check that your Neo4j credentials in `.env` match the Docker Compose configuration. Default is `neo4j/password`.
+</Accordion>

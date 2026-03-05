@@ -1,0 +1,104 @@
+---
+title: "Introduction"
+description: "Self-hostable memory infrastructure for AI agents with semantic search, graph traversal, and multi-provider support"
+---
+
+<img
+  className="block"
+  src="/logo.png"
+  alt="Azen Logo"
+  width="240"
+/>
+
+# Welcome to Azen
+
+Azen is an open-source memory layer you can drop into any AI application. Store, retrieve, and search memories across conversations using vector similarity, graph traversal, and full-text search — all from a single REST API or MCP server.
+
+Think of it as a long-term memory backend for your agents: persistent, structured, and queryable.
+
+## Key Features
+
+<CardGroup cols={2}>
+  <Card title="Semantic Search" icon="magnifying-glass">
+    Query memories by meaning, not keywords, using vector embeddings
+  </Card>
+  <Card title="Graph-Aware" icon="share-nodes">
+    Traverse relationships between memories up to arbitrary depth with Neo4j
+  </Card>
+  <Card title="Multi-Provider Embeddings" icon="server">
+    Ollama (local/private), OpenAI, or any OpenAI-compatible endpoint
+  </Card>
+  <Card title="Pluggable Vector Stores" icon="database">
+    pgvector (zero extra infra) or Qdrant (high-scale)
+  </Card>
+  <Card title="MCP Server" icon="plug">
+    Native Model Context Protocol integration for Claude, Cursor, and any MCP client
+  </Card>
+  <Card title="Framework Integrations" icon="code">
+    Drop-in packages for LangChain and Vercel AI SDK
+  </Card>
+  <Card title="Self-Hostable" icon="docker">
+    Full Docker Compose stack — no cloud dependency
+  </Card>
+  <Card title="Multi-Tenant" icon="users">
+    Scope memories by userId + appId for multi-tenant use cases
+  </Card>
+</CardGroup>
+
+## Architecture
+
+Every memory write fans out to three stores simultaneously:
+- **PostgreSQL** — canonical record with full metadata
+- **Vector store** — embedding for semantic nearest-neighbor search
+- **Neo4j** — graph node for relationship traversal
+
+This triple-write architecture ensures your memories are:
+- **Queryable** via SQL for structured filtering
+- **Searchable** via vector similarity for semantic retrieval
+- **Traversable** via graph relationships for contextual discovery
+
+## Get Started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get Azen running locally in under 5 minutes
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/concepts/architecture">
+    Understand how Azen stores and retrieves memories
+  </Card>
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Integrate Azen into your application via HTTP
+  </Card>
+  <Card title="Deployment" icon="server" href="/deployment/installation">
+    Deploy Azen to production with Docker Compose
+  </Card>
+</CardGroup>
+
+## Use Cases
+
+<Accordion title="Conversational AI with Long-Term Memory">
+  Build chatbots that remember user preferences, past interactions, and contextual details across sessions. Azen's semantic search retrieves relevant memories based on the current conversation topic.
+</Accordion>
+
+<Accordion title="Agent Memory Systems">
+  Give autonomous agents persistent memory that survives restarts. Store task history, learned behaviors, and environmental context that agents can query and traverse.
+</Accordion>
+
+<Accordion title="Multi-User AI Applications">
+  Build SaaS products where each user has their own isolated memory space. The `userId` and `appId` namespacing ensures complete data isolation.
+</Accordion>
+
+<Accordion title="Knowledge Base Retrieval">
+  Store and retrieve contextual knowledge for RAG (Retrieval-Augmented Generation) pipelines. Combine semantic search with graph traversal to find related concepts.
+</Accordion>
+
+## Community & Support
+
+<CardGroup cols={2}>
+  <Card title="GitHub" icon="github" href="https://github.com/azen-sh/azen-sh">
+    Star the repository and report issues
+  </Card>
+  <Card title="License" icon="scale-balanced" href="https://github.com/azen-sh/azen-sh/blob/main/LICENSE">
+    MIT License - free for commercial use
+  </Card>
+</CardGroup>

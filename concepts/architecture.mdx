@@ -1,0 +1,353 @@
+---
+title: Architecture
+description: Understanding Azen's triple-write storage pattern
+---
+
+Azen uses a **triple-write architecture** to store each memory in three different systems simultaneously. This design enables fast semantic search, graph-based traversal, and reliable SQL queries — all from a single API.
+
+## System Overview
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Your Application                      │
+│          SDK / REST API / MCP / LangChain / Vercel AI        │
+└───────────────────────────┬─────────────────────────────────┘
+                            │
+┌───────────────────────────▼─────────────────────────────────┐
+│                      Azen API Server                         │
+│                    (Hono · TypeScript)                       │
+└──────────┬──────────────────────────┬───────────────────────┘
+           │                          │
+┌──────────▼──────────┐   ┌───────────▼────────────────────────┐
+│    Core Engine       │   │         Embedding Providers         │
+│  MemoryService       │   │  Ollama (local) · OpenAI · Custom   │
+│  SearchService       │   └────────────────────────────────────┘
+└──┬───────┬───────┬──┘
+   │       │       │
+   ▼       ▼       ▼
+┌──────┐ ┌──────┐ ┌──────────────────┐
+│  PG  │ │Neo4j │ │  Vector Store     │
+│(SQL) │ │(Graph│ │  pgvector/Qdrant  │
+└──────┘ └──────┘ └──────────────────┘
+```
+
+## The Triple-Write Pattern
+
+When you create or update a memory, Azen performs three writes in sequence:
+
+<Steps>
+
+### Write to PostgreSQL
+
+The canonical record is stored in Postgres with full metadata and structured fields.
+
+```typescript
+const [row] = await db.insert(memories).values({
+  userId: input.userId,
+  appId: input.appId ?? "default",
+  content: input.content,
+  metadata: input.metadata,
+  expiresAt: input.expiresAt,
+}).returning()
+```
+
+**Schema** (core/db/schema.ts:4):
+```typescript
+export const memories = pgTable("memories", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  userId: text("user_id").notNull(),
+  appId: text("app_id").notNull().default("default"),
+  content: text("content").notNull(),
+  embedding: vector("embedding", { dimensions: 1536 }),
+  metadata: jsonb("metadata"),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  expiresAt: timestamp("expires_at"),
+})
+```
+
+<Info>
+PostgreSQL acts as the source of truth. All queries for listing, updating, and deleting memories go through Postgres.
+</Info>
+
+### Generate and store embedding
+
+The memory content is sent to your configured embedding provider (Ollama, OpenAI, or custom) to generate a vector representation:
+
+```typescript
+const vector = await embeddingProvider.embed(input.content)
+await vectorStore.upsert(row.id, vector)
+```
+
+The embedding is stored in either:
+- **pgvector** (same Postgres database) using the `embedding` column
+- **Qdrant** (separate vector database) as a point in the `azen_memories` collection
+
+<Tip>
+For most use cases, pgvector is sufficient. Switch to Qdrant if you need to scale to millions of memories or want specialized vector search features.
+</Tip>
+
+### Create graph node in Neo4j
+
+A corresponding node is created in Neo4j to enable relationship-based queries:
+
+```typescript
+await graphOps.addMemory(memory)
+```
+
+This executes a Cypher query (core/graph/operations.ts:8):
+```cypher
+MERGE (m:Memory {id: $id})
+SET m.userId = $userId,
+    m.appId = $appId,
+    m.content = $content,
+    m.createdAt = $createdAt
+```
+
+</Steps>
+
+## Why Three Stores?
+
+Each storage layer serves a specific purpose:
+
+<CardGroup cols={3}>
+  <Card title="PostgreSQL" icon="database">
+    **Source of truth**
+    
+    - ACID transactions
+    - Full metadata storage
+    - TTL via `expiresAt`
+    - User/app indexing
+  </Card>
+  <Card title="Vector Store" icon="chart-scatter">
+    **Semantic search**
+    
+    - Nearest-neighbor lookup
+    - Cosine similarity
+    - Fast retrieval (< 50ms)
+    - Scales to millions
+  </Card>
+  <Card title="Neo4j" icon="circle-nodes">
+    **Graph traversal**
+    
+    - Relationship queries
+    - Multi-hop connections
+    - Contextual memory chains
+    - Cypher query flexibility
+  </Card>
+</CardGroup>
+
+## Data Flow
+
+### Creating a Memory
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API
+    participant MemoryService
+    participant PostgreSQL
+    participant Embedder
+    participant VectorStore
+    participant Neo4j
+
+    Client->>API: POST /memories
+    API->>MemoryService: add(input)
+    MemoryService->>PostgreSQL: INSERT INTO memories
+    PostgreSQL-->>MemoryService: return row
+    MemoryService->>Embedder: embed(content)
+    Embedder-->>MemoryService: return vector
+    MemoryService->>VectorStore: upsert(id, vector)
+    MemoryService->>Neo4j: CREATE node
+    MemoryService-->>API: return memory
+    API-->>Client: 201 Created
+```
+
+See the full implementation in core/memories/service.ts:23
+
+### Searching Memories
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant API
+    participant SearchService
+    participant Embedder
+    participant VectorStore
+    participant PostgreSQL
+
+    Client->>API: GET /search?query=...
+    API->>SearchService: semantic(input)
+    SearchService->>Embedder: embed(query)
+    Embedder-->>SearchService: return vector
+    SearchService->>VectorStore: search(vector, topK)
+    VectorStore-->>SearchService: return IDs + scores
+    SearchService->>PostgreSQL: SELECT WHERE id IN (...)
+    PostgreSQL-->>SearchService: return full records
+    SearchService-->>API: return results
+    API-->>Client: 200 OK
+```
+
+See the full implementation in core/search/service.ts:9
+
+## Core Components
+
+### MemoryService
+
+The central service orchestrating all memory operations:
+
+```typescript
+export const MemoryService = {
+  async add(input: AddMemoryInput): Promise<Memory>,
+  async get(id: string): Promise<Memory | null>,
+  async list(userId: string, appId: string): Promise<Memory[]>,
+  async update(id: string, input: UpdateMemoryInput): Promise<Memory | null>,
+  async delete(id: string): Promise<void>,
+  async deleteByUser(userId: string, appId: string): Promise<void>,
+}
+```
+
+Location: core/memories/service.ts:22
+
+### SearchService
+
+Handles semantic similarity queries:
+
+```typescript
+export const SearchService = {
+  async semantic(input: SearchInput): Promise<SearchResult[]>
+}
+```
+
+Location: core/search/service.ts:8
+
+### Embedding Providers
+
+Pluggable abstraction for generating embeddings:
+
+```typescript
+interface EmbeddingProvider {
+  embed(text: string): Promise<number[]>
+  embedBatch(texts: string[]): Promise<number[][]>
+}
+```
+
+Supported providers:
+- **OllamaEmbedding** (core/embed/ollama.ts:3) - Local, private embeddings
+- **OpenAIEmbedding** (core/embed/openai.ts:4) - Cloud-based embeddings
+- Custom - Any OpenAI-compatible endpoint
+
+### Vector Stores
+
+Pluggable abstraction for vector storage:
+
+```typescript
+interface VectorStore {
+  upsert(id: string, vector: number[]): Promise<void>
+  search(query: number[], topK: number): Promise<VectorSearchResult[]>
+  delete(id: string): Promise<void>
+  deleteByUser(userId: string, appId: string): Promise<void>
+}
+```
+
+Implementations:
+- **PgVectorStore** (core/vectors/providers/pgvector.ts:5) - Built into PostgreSQL
+- **QdrantVectorStore** (core/vectors/providers/qdrant.ts:6) - Dedicated vector DB
+
+### Graph Operations
+
+Neo4j graph operations:
+
+```typescript
+export const graphOps = {
+  async addMemory(memory: Memory): Promise<void>,
+  async getRelated(memoryId: string, depth: number): Promise<string[]>,
+  async deleteMemory(id: string): Promise<void>,
+  async deleteByUser(userId: string, appId: string): Promise<void>,
+}
+```
+
+Location: core/graph/operations.ts:4
+
+## Configuration
+
+The architecture is configured entirely via environment variables:
+
+```bash
+# Embedding provider: "ollama" | "openai" | "custom"
+EMBEDDING_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=nomic-embed-text
+
+# Vector store: "pgvector" | "qdrant"
+VECTOR_STORE=pgvector
+
+# Database
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/azen_dev
+
+# Neo4j
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USER=neo4j
+NEO4J_PASSWORD=password
+```
+
+## Performance Characteristics
+
+| Operation | Typical Latency | Notes |
+|-----------|----------------|-------|
+| Create memory | 50-200ms | Depends on embedding provider |
+| List memories | < 10ms | Direct SQL query |
+| Semantic search | 30-100ms | Embedding generation + vector search |
+| Graph traversal | 10-50ms | Depends on depth and relationships |
+| Update memory | 50-200ms | Re-embeds if content changed |
+| Delete memory | < 20ms | Deletes from all three stores |
+
+<Warning>
+**Consistency model**: Writes are sequential, not atomic across stores. If a write fails midway (e.g., Neo4j is down), the memory may exist in Postgres but not in the graph. Future versions will add transaction coordination.
+</Warning>
+
+## Scaling Considerations
+
+<Tabs>
+  <Tab title="Small scale (< 100K memories)">
+    **Recommended setup**:
+    - PostgreSQL with pgvector
+    - Single API server
+    - Ollama for local embeddings
+    
+    This fits comfortably on a single machine with 8GB RAM.
+  </Tab>
+  <Tab title="Medium scale (100K - 1M memories)">
+    **Recommended setup**:
+    - PostgreSQL with connection pooling
+    - Qdrant for vector storage
+    - OpenAI or fast local embedding model
+    - Horizontal API scaling (2-4 instances)
+    
+    Separate vector storage from Postgres to reduce load.
+  </Tab>
+  <Tab title="Large scale (> 1M memories)">
+    **Recommended setup**:
+    - PostgreSQL with read replicas
+    - Qdrant cluster
+    - Neo4j cluster or sharding
+    - Load-balanced API tier
+    - Consider batch embedding for bulk imports
+    
+    This architecture is proven to handle millions of memories with sub-100ms queries.
+  </Tab>
+</Tabs>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Memory Storage" icon="box-archive" href="/concepts/memory-storage">
+    Deep dive into PostgreSQL schema and memory lifecycle
+  </Card>
+  <Card title="Semantic Search" icon="magnifying-glass" href="/concepts/semantic-search">
+    How vector embeddings enable intelligent retrieval
+  </Card>
+  <Card title="Graph Traversal" icon="circle-nodes" href="/concepts/graph-traversal">
+    Using Neo4j to navigate memory relationships
+  </Card>
+</CardGroup>

@@ -1,0 +1,377 @@
+---
+title: MCP Server
+description: Expose Azen as a Model Context Protocol server for Claude Desktop, Cursor, and other MCP clients
+---
+
+The Model Context Protocol (MCP) integration allows AI assistants like Claude Desktop and Cursor to directly interact with your Azen memory infrastructure. Memories become persistent tools available across conversation sessions.
+
+## What is MCP?
+
+Model Context Protocol is an open standard that lets AI applications expose tools and data sources to language models. When you configure Azen as an MCP server, Claude can:
+
+- Store memories during conversations
+- Retrieve relevant past context
+- Search semantically across memory history
+- Manage user-specific memory namespaces
+
+Learn more at [modelcontextprotocol.io](https://modelcontextprotocol.io).
+
+---
+
+## Installation
+
+<Steps>
+
+<Step title="Ensure Azen API is running">
+  The MCP server communicates with your Azen API server. Start it first:
+
+  ```bash
+  cd azen-sh
+  bun run dev
+  ```
+
+  Verify it's running:
+  ```bash
+  curl http://localhost:3000/health
+  ```
+</Step>
+
+<Step title="Navigate to MCP package">
+  ```bash
+  cd packages/mcp
+  ```
+</Step>
+
+<Step title="Install dependencies">
+  ```bash
+  bun install
+  ```
+</Step>
+
+<Step title="Configure environment">
+  Create `.env` in the `packages/mcp` directory:
+
+  ```env
+  AZEN_API_URL=http://localhost:3000
+  ```
+</Step>
+
+<Step title="Test the MCP server">
+  Run the MCP server in development mode:
+
+  ```bash
+  bun run dev
+  ```
+
+  You should see output indicating the server is listening for MCP connections.
+</Step>
+
+</Steps>
+
+---
+
+## Configuration for Claude Desktop
+
+Claude Desktop supports MCP servers through a JSON configuration file.
+
+<Steps>
+
+<Step title="Locate Claude config file">
+  The config file location depends on your OS:
+
+  <Tabs>
+    <Tab title="macOS">
+      ```bash
+      ~/Library/Application\ Support/Claude/claude_desktop_config.json
+      ```
+    </Tab>
+    <Tab title="Windows">
+      ```bash
+      %APPDATA%\Claude\claude_desktop_config.json
+      ```
+    </Tab>
+    <Tab title="Linux">
+      ```bash
+      ~/.config/Claude/claude_desktop_config.json
+      ```
+    </Tab>
+  </Tabs>
+</Step>
+
+<Step title="Add Azen MCP server">
+  Edit the config file and add the `azen` entry:
+
+  ```json claude_desktop_config.json
+  {
+    "mcpServers": {
+      "azen": {
+        "command": "bun",
+        "args": ["run", "/absolute/path/to/azen-sh/packages/mcp/index.ts"],
+        "env": {
+          "AZEN_API_URL": "http://localhost:3000"
+        }
+      }
+    }
+  }
+  ```
+
+  <Warning>
+    Replace `/absolute/path/to/azen-sh` with the actual path to your Azen installation.
+  </Warning>
+</Step>
+
+<Step title="Restart Claude Desktop">
+  Quit Claude Desktop completely and relaunch it. The Azen MCP server will be loaded automatically.
+</Step>
+
+<Step title="Verify connection">
+  In a Claude conversation, try:
+
+  > "Can you store a memory that I prefer TypeScript over JavaScript?"
+
+  Claude should confirm the memory was saved via Azen.
+</Step>
+
+</Steps>
+
+---
+
+## Configuration for Cursor
+
+Cursor also supports MCP servers through a similar configuration.
+
+<Steps>
+
+<Step title="Open Cursor settings">
+  Navigate to: **Settings** → **MCP Servers**
+</Step>
+
+<Step title="Add Azen server">
+  Add a new MCP server with:
+
+  - **Name**: `azen`
+  - **Command**: `bun`
+  - **Args**: `run /absolute/path/to/azen-sh/packages/mcp/index.ts`
+  - **Environment Variables**:
+    - `AZEN_API_URL=http://localhost:3000`
+</Step>
+
+<Step title="Restart Cursor">
+  Restart Cursor to load the MCP server.
+</Step>
+
+</Steps>
+
+---
+
+## Available MCP Tools
+
+Once configured, the following tools become available to your AI assistant:
+
+### add_memory
+
+Store a new memory for a user.
+
+**Parameters:**
+- `userId` (string, required) - User identifier
+- `appId` (string, default: "default") - Application namespace
+- `content` (string, required) - Memory content
+- `metadata` (object, optional) - Additional metadata
+
+**Example usage in Claude:**
+> "Remember that I'm working on a Next.js project using TypeScript and Tailwind CSS."
+
+---
+
+### search_memories
+
+Search for relevant memories using semantic similarity.
+
+**Parameters:**
+- `userId` (string, required) - User identifier
+- `appId` (string, default: "default") - Application namespace
+- `query` (string, required) - Search query
+- `topK` (number, default: 10) - Number of results
+
+**Example usage in Claude:**
+> "What do you remember about my tech stack preferences?"
+
+---
+
+### list_memories
+
+List all memories for a user.
+
+**Parameters:**
+- `userId` (string, required) - User identifier
+- `appId` (string, default: "default") - Application namespace
+
+**Example usage in Claude:**
+> "Show me all the things you remember about me."
+
+---
+
+### delete_memory
+
+Delete a specific memory by ID.
+
+**Parameters:**
+- `memoryId` (string, required) - Memory UUID
+
+**Example usage in Claude:**
+> "Forget the memory with ID mem_01jk..."
+
+---
+
+### delete_all_memories
+
+Delete all memories for a user.
+
+**Parameters:**
+- `userId` (string, required) - User identifier
+- `appId` (string, default: "default") - Application namespace
+
+**Example usage in Claude:**
+> "Clear all my stored memories."
+
+---
+
+## User Identity
+
+By default, the MCP server uses a static user ID. For production use:
+
+1. Modify `packages/mcp/index.ts` to extract user identity from the MCP context
+2. Or configure per-user MCP server instances with different `USER_ID` environment variables
+
+```json Example per-user config
+{
+  "mcpServers": {
+    "azen-alice": {
+      "command": "bun",
+      "args": ["run", "/path/to/azen-sh/packages/mcp/index.ts"],
+      "env": {
+        "AZEN_API_URL": "http://localhost:3000",
+        "USER_ID": "alice_123"
+      }
+    },
+    "azen-bob": {
+      "command": "bun",
+      "args": ["run", "/path/to/azen-sh/packages/mcp/index.ts"],
+      "env": {
+        "AZEN_API_URL": "http://localhost:3000",
+        "USER_ID": "bob_456"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Troubleshooting
+
+### MCP server not appearing in Claude
+
+<AccordionGroup>
+  <Accordion title="Check config file path">
+    Ensure you edited the correct `claude_desktop_config.json` for your operating system.
+  </Accordion>
+
+  <Accordion title="Verify absolute path">
+    The `args` field must contain an absolute path to `index.ts`, not a relative path.
+  </Accordion>
+
+  <Accordion title="Check Bun installation">
+    Verify Bun is in your PATH:
+    ```bash
+    which bun
+    bun --version
+    ```
+  </Accordion>
+
+  <Accordion title="Restart completely">
+    Quit Claude Desktop from the system tray/menu bar, not just closing the window.
+  </Accordion>
+</AccordionGroup>
+
+### Memories not persisting
+
+<AccordionGroup>
+  <Accordion title="Check API server">
+    Ensure the Azen API server is running:
+    ```bash
+    curl http://localhost:3000/health
+    ```
+  </Accordion>
+
+  <Accordion title="Check API URL">
+    Verify `AZEN_API_URL` in the MCP config matches your actual API server address.
+  </Accordion>
+
+  <Accordion title="Check database">
+    Ensure PostgreSQL and Neo4j are running:
+    ```bash
+    docker compose -f docker-compose.dev.yml ps
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Production Deployment
+
+For production MCP server deployment:
+
+<Steps>
+
+<Step title="Build the MCP server">
+  ```bash
+  cd packages/mcp
+  bun run build
+  ```
+
+  This creates a standalone binary in `dist/`.
+</Step>
+
+<Step title="Update MCP config">
+  Point to the built binary instead of the TypeScript source:
+
+  ```json
+  {
+    "mcpServers": {
+      "azen": {
+        "command": "node",
+        "args": ["/path/to/azen-sh/packages/mcp/dist/index.js"],
+        "env": {
+          "AZEN_API_URL": "https://your-azen-api.com"
+        }
+      }
+    }
+  }
+  ```
+</Step>
+
+<Step title="Use production API URL">
+  Update `AZEN_API_URL` to point to your deployed Azen API server.
+</Step>
+
+</Steps>
+
+---
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Explore the full HTTP API reference
+  </Card>
+  <Card title="Vercel AI SDK" icon="bolt" href="/integrations/vercel-ai">
+    Integrate Azen with Vercel AI chatbots
+  </Card>
+  <Card title="MCP Documentation" icon="book" href="https://modelcontextprotocol.io">
+    Learn more about Model Context Protocol
+  </Card>
+  <Card title="Examples" icon="flask" href="/examples/mcp-agent">
+    See MCP integration examples
+  </Card>
+</CardGroup>

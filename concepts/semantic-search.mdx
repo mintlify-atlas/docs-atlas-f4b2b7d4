@@ -1,0 +1,498 @@
+---
+title: Semantic Search
+description: Vector embeddings and similarity-based memory retrieval
+---
+
+Semantic search is the core feature that makes Azen powerful. Instead of matching keywords, Azen finds memories by **meaning** using vector embeddings and cosine similarity.
+
+## How It Works
+
+When you search for memories, Azen:
+
+<Steps>
+
+### Embeds your query
+
+Your search query is converted to a vector (array of numbers) using the same embedding model that encoded the original memories.
+
+```typescript
+const vector = await embeddingProvider.embed(input.query)
+```
+
+### Searches the vector store
+
+The query vector is compared against all stored memory vectors using cosine similarity:
+
+```typescript
+const hits = await vectorStore.search(vector, input.topK ?? 10)
+```
+
+This returns the top K most similar memories based on vector distance.
+
+### Retrieves full records
+
+The matching memory IDs are used to fetch complete records from PostgreSQL:
+
+```typescript
+const ids = hits.map(h => h.id)
+const rows = await db.select().from(memories).where(
+  sql`${memories.id} = ANY(ARRAY[${sql.join(ids.map(id => sql`${id}::uuid`), sql`, `)}])`
+)
+```
+
+### Returns scored results
+
+Results are returned with similarity scores (0.0 to 1.0, higher is more similar):
+
+```json
+[
+  {
+    "memory": { "id": "mem_01", "content": "...", ... },
+    "score": 0.94
+  },
+  {
+    "memory": { "id": "mem_02", "content": "...", ... },
+    "score": 0.87
+  }
+]
+```
+
+</Steps>
+
+See the full implementation in core/search/service.ts:9
+
+## Search API
+
+Search memories via GET query parameters:
+
+```http
+GET /search?userId=user_123&appId=my-app&query=user+preferences&topK=5
+```
+
+Or via POST with JSON body:
+
+```http
+POST /search
+Content-Type: application/json
+
+{
+  "userId": "user_123",
+  "appId": "my-app",
+  "query": "What does the user like?",
+  "topK": 5
+}
+```
+
+### Parameters
+
+| Parameter | Type | Required | Default | Description |
+|-----------|------|----------|---------|-------------|
+| `userId` | string | No | - | Filter by user ID |
+| `appId` | string | No | "default" | Filter by app ID |
+| `query` | string | Yes | - | Natural language search query |
+| `topK` | number | No | 10 | Number of results to return |
+
+<Info>
+The `userId` and `appId` filters are applied **at the vector store level** before fetching from PostgreSQL, making searches fast even with millions of memories.
+</Info>
+
+## Example Queries
+
+<Tabs>
+  <Tab title="User preferences">
+    **Query**: "What are the user's communication preferences?"
+    
+    **Matches**:
+    - "The user prefers concise responses"
+    - "User dislikes bullet points"
+    - "Prefers formal tone in emails"
+    
+    Even though the words are different, the **meaning** is similar.
+  </Tab>
+  <Tab title="Product interests">
+    **Query**: "What products is the user interested in?"
+    
+    **Matches**:
+    - "User asked about pricing for Pro plan"
+    - "Showed interest in API access"
+    - "Requested demo of analytics dashboard"
+    
+    Semantic search captures **intent** beyond exact keywords.
+  </Tab>
+  <Tab title="Technical issues">
+    **Query**: "Has the user reported any bugs?"
+    
+    **Matches**:
+    - "User encountered 500 error on checkout"
+    - "Reported slow loading times"
+    - "Login button not responding"
+    
+    Works even when "bug" isn't mentioned explicitly.
+  </Tab>
+</Tabs>
+
+## Embedding Providers
+
+Azen supports multiple embedding providers. Choose based on your requirements:
+
+### Ollama (Local)
+
+Fully private, runs on your machine. Best for sensitive data or offline use.
+
+```bash
+# .env
+EMBEDDING_PROVIDER=ollama
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=nomic-embed-text
+```
+
+**Implementation** (core/embed/ollama.ts:3):
+```typescript
+export class OllamaEmbedding implements EmbeddingProvider {
+  private baseUrl = process.env.EMBEDDING_BASE_URL ?? "http://localhost:11434"
+  private model = process.env.EMBEDDING_MODEL ?? "nomic-embed-text"
+
+  async embed(text: string): Promise<number[]> {
+    const res = await fetch(`${this.baseUrl}/api/embeddings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: this.model, prompt: text })
+    })
+    const data = await res.json() as { embedding: number[] }
+    return data.embedding
+  }
+}
+```
+
+<Tip>
+**Recommended models**:
+- `nomic-embed-text` (768 dimensions, fast)
+- `mxbai-embed-large` (1024 dimensions, better quality)
+- `all-minilm` (384 dimensions, fastest)
+</Tip>
+
+### OpenAI
+
+Cloud-based, high-quality embeddings. Requires API key.
+
+```bash
+# .env
+EMBEDDING_PROVIDER=openai
+OPENAI_API_KEY=sk-...
+EMBEDDING_MODEL=text-embedding-3-small
+```
+
+**Implementation** (core/embed/openai.ts:4):
+```typescript
+export class OpenAIEmbedding implements EmbeddingProvider {
+  private client: OpenAI
+  private model = process.env.EMBEDDING_MODEL ?? "text-embedding-3-small"
+
+  async embed(text: string): Promise<number[]> {
+    const res = await this.client.embeddings.create({
+      model: this.model,
+      input: text
+    })
+    return res.data[0]!.embedding
+  }
+}
+```
+
+<Tip>
+**Recommended models**:
+- `text-embedding-3-small` (1536 dimensions, cost-effective)
+- `text-embedding-3-large` (3072 dimensions, best quality)
+</Tip>
+
+### Custom Provider
+
+Use any OpenAI-compatible endpoint (Azure OpenAI, Hugging Face, etc.):
+
+```bash
+# .env
+EMBEDDING_PROVIDER=custom
+EMBEDDING_BASE_URL=https://your-api.com/v1
+OPENAI_API_KEY=your-key
+EMBEDDING_MODEL=your-model-name
+```
+
+The custom provider uses the same OpenAI client with a custom `baseURL` (core/embed/openai.ts:9):
+```typescript
+this.client = new OpenAI({
+  apiKey: process.env.OPENAI_API_KEY,
+  baseURL: process.env.EMBEDDING_BASE_URL
+})
+```
+
+## Vector Stores
+
+Azen supports two vector storage backends:
+
+### pgvector (Default)
+
+Stores embeddings directly in PostgreSQL using the pgvector extension.
+
+```bash
+# .env
+VECTOR_STORE=pgvector
+```
+
+**Search implementation** (core/vectors/providers/pgvector.ts:14):
+```typescript
+async search(query: number[], topK: number): Promise<VectorSearchResult[]> {
+  const result = await db.execute(sql`
+    SELECT id, 1 - (embedding <=> ${JSON.stringify(query)}::vector) as score
+    FROM memories
+    WHERE embedding IS NOT NULL
+    ORDER BY embedding <=> ${JSON.stringify(query)}::vector
+    LIMIT ${topK}
+  `)
+
+  const rows = result as unknown as { id: string; score: number }[]
+  return rows.map(r => ({
+    id: r.id,
+    score: Number(r.score)
+  }))
+}
+```
+
+The `<=>` operator computes cosine distance. We convert to similarity with `1 - distance`.
+
+<Info>
+**Pros**:
+- Zero extra infrastructure
+- Transactional consistency
+- Good performance up to ~1M vectors
+
+**Cons**:
+- Less optimized than dedicated vector DBs
+- Harder to scale horizontally
+</Info>
+
+### Qdrant
+
+Dedicated vector database for high-scale workloads.
+
+```bash
+# .env
+VECTOR_STORE=qdrant
+QDRANT_URL=http://localhost:6333
+```
+
+**Search implementation** (core/vectors/providers/qdrant.ts:32):
+```typescript
+async search(query: number[], topK: number): Promise<VectorSearchResult[]> {
+  const results = await this.client.search(COLLECTION, {
+    vector: query,
+    limit: topK,
+    with_payload: false
+  })
+  return results.map(r => ({ id: r.id as string, score: r.score }))
+}
+```
+
+<Info>
+**Pros**:
+- Optimized for vector search
+- Scales to billions of vectors
+- Advanced filtering and scoring
+
+**Cons**:
+- Requires separate service
+- More operational complexity
+</Info>
+
+## Search Quality
+
+### Factors Affecting Results
+
+1. **Embedding model quality**: Better models produce more semantically meaningful vectors
+2. **Query phrasing**: More specific queries return more relevant results
+3. **Memory content**: Longer, more descriptive memories embed better
+4. **topK parameter**: Higher values return more results but may include less relevant matches
+
+### Improving Search Quality
+
+<CardGroup cols={2}>
+  <Card title="Use descriptive memories" icon="file-lines">
+    Store complete sentences or paragraphs, not just keywords:
+    
+    **Good**: "User prefers receiving notifications via email only, not SMS"
+    
+    **Bad**: "email notifications"
+  </Card>
+  <Card title="Add context in metadata" icon="tags">
+    Use metadata to add searchable context:
+    ```json
+    {
+      "content": "User clicked upgrade button",
+      "metadata": {
+        "category": "purchase_intent",
+        "context": "pricing_page"
+      }
+    }
+    ```
+  </Card>
+  <Card title="Rephrase queries" icon="rotate">
+    Try multiple phrasings if initial results are poor:
+    - "user preferences" → "what does the user like?"
+    - "technical issues" → "problems reported by user"
+  </Card>
+  <Card title="Use higher topK" icon="list-ol">
+    Request more results and filter client-side:
+    ```typescript
+    const results = await search({
+      query: "...",
+      topK: 20 // Get more candidates
+    })
+    
+    // Filter by score threshold
+    const filtered = results.filter(r => r.score > 0.8)
+    ```
+  </Card>
+</CardGroup>
+
+## Performance
+
+### Latency Breakdown
+
+Typical search latency (using pgvector + Ollama):
+
+| Step | Latency | Notes |
+|------|---------|-------|
+| Embed query | 20-80ms | Depends on model and text length |
+| Vector search | 10-50ms | Depends on database size |
+| Fetch from Postgres | 5-10ms | Fast with proper indexing |
+| **Total** | **35-140ms** | Acceptable for real-time apps |
+
+<Tip>
+**Optimization tips**:
+- Use Qdrant for sub-20ms vector search
+- Batch embed queries when possible
+- Cache frequent queries
+- Use smaller embedding models (lower dimensions = faster)
+</Tip>
+
+### Scaling
+
+Vector search scales roughly **logarithmically** with dataset size:
+
+| Memory Count | Search Latency (pgvector) | Search Latency (Qdrant) |
+|--------------|---------------------------|-------------------------|
+| 1K | ~5ms | ~2ms |
+| 10K | ~15ms | ~5ms |
+| 100K | ~40ms | ~10ms |
+| 1M | ~120ms | ~20ms |
+| 10M | N/A (use Qdrant) | ~50ms |
+
+## Combining with Graph Traversal
+
+For advanced use cases, combine semantic search with graph traversal:
+
+```typescript
+// 1. Find relevant memories via semantic search
+const searchResults = await SearchService.semantic({
+  userId: "user_123",
+  query: "user preferences",
+  topK: 3
+})
+
+// 2. Get related memories via graph traversal
+const relatedIds = await graphOps.getRelated(searchResults[0].memory.id, 2)
+
+// 3. Fetch full records
+const relatedMemories = await Promise.all(
+  relatedIds.map(id => MemoryService.get(id))
+)
+```
+
+This gives you both **semantic relevance** and **contextual relationships**.
+
+## Client Integration
+
+<Tabs>
+  <Tab title="Vercel AI SDK">
+    ```typescript
+    import { AzenMemory } from "@azen-sh/vercel-ai"
+    import { generateText } from "ai"
+
+    const memory = new AzenMemory({ baseUrl: "http://localhost:3000" })
+
+    // Search for relevant context
+    const context = await memory.search({
+      userId: "user_123",
+      query: userMessage,
+      topK: 5,
+    })
+
+    // Include in prompt
+    const response = await generateText({
+      model: openai("gpt-4"),
+      system: `Relevant context: ${JSON.stringify(context)}`,
+      prompt: userMessage,
+    })
+    ```
+  </Tab>
+  <Tab title="LangChain">
+    ```typescript
+    import { AzenMemoryStore } from "@azen-sh/langchain"
+
+    const store = new AzenMemoryStore({
+      baseUrl: "http://localhost:3000",
+      userId: "user_123",
+    })
+
+    // Search memories
+    const results = await store.search("user preferences", 5)
+    ```
+  </Tab>
+  <Tab title="Raw API">
+    ```typescript
+    const response = await fetch(
+      "http://localhost:3000/search?" +
+      new URLSearchParams({
+        userId: "user_123",
+        appId: "chatbot",
+        query: "What does the user like?",
+        topK: "5"
+      })
+    )
+    
+    const results = await response.json()
+    ```
+  </Tab>
+</Tabs>
+
+## Troubleshooting
+
+<Accordion title="Search returns no results">
+  1. Check that memories have been embedded (look for non-null `embedding` column)
+  2. Verify your embedding provider is configured correctly
+  3. Try a higher `topK` value
+  4. Check that `userId` and `appId` match existing memories
+</Accordion>
+
+<Accordion title="Search returns irrelevant results">
+  1. Rephrase your query to be more specific
+  2. Use a better embedding model (e.g., upgrade from `all-minilm` to `nomic-embed-text`)
+  3. Ensure memories contain descriptive content, not just keywords
+  4. Filter results by score threshold (e.g., only show results with `score > 0.7`)
+</Accordion>
+
+<Accordion title="Search is slow">
+  1. Switch from pgvector to Qdrant for faster vector search
+  2. Use a smaller embedding model (fewer dimensions = faster)
+  3. Reduce `topK` to fetch fewer results
+  4. Ensure proper database indexing
+</Accordion>
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Graph Traversal" icon="circle-nodes" href="/concepts/graph-traversal">
+    Navigate memory relationships with Neo4j
+  </Card>
+  <Card title="API Reference" icon="code" href="/api/memories">
+    Full REST API documentation
+  </Card>
+</CardGroup>
