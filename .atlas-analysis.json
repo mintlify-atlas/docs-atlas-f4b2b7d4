@@ -1,0 +1,120 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "Azen",
+  "projectDescription": "Self-hostable memory infrastructure for AI agents with semantic search, graph traversal, and multi-provider support",
+  "theme": "aspen",
+  "primaryColor": "#94cb04",
+  "lightColor": "#545454",
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart"]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/memory-storage",
+              "concepts/semantic-search",
+              "concepts/graph-traversal"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Deployment",
+        "groups": [
+          {
+            "group": "Setup",
+            "pages": [
+              "deployment/installation",
+              "deployment/configuration",
+              "deployment/docker-setup"
+            ]
+          },
+          {
+            "group": "Providers",
+            "pages": [
+              "deployment/embedding-providers",
+              "deployment/vector-stores"
+            ]
+          },
+          {
+            "group": "Production",
+            "pages": [
+              "deployment/production",
+              "deployment/monitoring"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Integrations",
+        "groups": [
+          {
+            "group": "API Usage",
+            "pages": [
+              "integrations/rest-api",
+              "integrations/mcp-server"
+            ]
+          },
+          {
+            "group": "Frameworks",
+            "pages": [
+              "integrations/vercel-ai",
+              "integrations/langchain"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Endpoints",
+            "pages": [
+              "api/memories",
+              "api/search"
+            ]
+          },
+          {
+            "group": "Types",
+            "pages": [
+              "api/types"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Semantic search with vector embeddings",
+    "Graph-aware memory relationships with Neo4j",
+    "Multi-provider embeddings (Ollama, OpenAI, custom)",
+    "Pluggable vector stores (pgvector, Qdrant)",
+    "Native MCP server for Claude and Cursor",
+    "Framework integrations for LangChain and Vercel AI SDK",
+    "Self-hostable with Docker Compose",
+    "Multi-tenant support with userId and appId namespacing"
+  ],
+  "publicApiSurface": [
+    "POST /memories - Add a memory",
+    "GET /memories - List memories",
+    "GET /memories/:id - Get a memory by ID",
+    "PATCH /memories/:id - Update a memory",
+    "DELETE /memories/:id - Delete a memory",
+    "DELETE /memories - Delete all memories for a user",
+    "POST /search - Semantic search",
+    "MemoryService.add()",
+    "MemoryService.get()",
+    "MemoryService.list()",
+    "MemoryService.update()",
+    "MemoryService.delete()",
+    "SearchService.semantic()"
+  ]
+}
